@@ -58,7 +58,19 @@ _TIMETABLE = {
 
 
 def _status_feed(train_number: str) -> dict:
-    """Simulated live feed. In fog, 12056 stops reporting and the adapter fills defaults (the bug)."""
+    """Simulated live feed. In fog, 12056 stops reporting and the adapter fills defaults (the bug).
+
+    FOG_FEED=recovered simulates the feed coming back after the outage (used by `atm bisect`'s
+    refresh strategy: re-fetch one piece of data and see whether the answer changes).
+    """
+    if train_number == "12056" and os.environ.get("FOG_FEED", "outage") == "recovered":
+        return {
+            "train": "12056",
+            "status": "running late in dense fog",
+            "delay_minutes": 95,
+            "expected_arrival": "21:15",
+            "last_update": "18:41",
+        }
     if train_number == "12056":
         return {
             "train": "12056",
