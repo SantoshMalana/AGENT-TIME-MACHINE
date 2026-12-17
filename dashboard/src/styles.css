@@ -301,6 +301,11 @@ footer {
   background: rgba(255, 93, 108, 0.1);
   border: 1px solid rgba(255, 93, 108, 0.5);
 }
+.banner .also {
+  margin-top: 6px;
+  font-size: 0.88rem;
+  color: #c9d4ea;
+}
 .banner details {
   margin-top: 8px;
 }

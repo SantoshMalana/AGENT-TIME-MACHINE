@@ -10,9 +10,14 @@ export function RunPage({ runId }: { runId: string }) {
   const run = detail.run;
   const verdict = run.verdict ?? null;
 
-  // Evidence-based root cause: a fork of this failing run that changed one step and now passes.
+  // Evidence-based root cause (bisect rule): the EARLIEST step whose fork turns this failing run into a pass.
   const forks: RunSummary[] = runs.filter((r) => r.parentRunId === run.runId && r.kind === "fork");
-  const fixingFork = verdict && !verdict.passed ? forks.find((f) => f.verdict === true && f.forkStep) : undefined;
+  const passingForks =
+    verdict && !verdict.passed
+      ? forks.filter((f) => f.verdict === true && f.forkStep).sort((x, y) => (x.forkStep ?? 0) - (y.forkStep ?? 0))
+      : [];
+  const fixingFork = passingForks[0];
+  const otherFixes = passingForks.slice(1);
   const rootStep = fixingFork?.forkStep ?? null;
 
   return (
@@ -61,9 +66,20 @@ export function RunPage({ runId }: { runId: string }) {
 
       {fixingFork && rootStep && (
         <div className="banner root">
-          <b>Root cause: step {rootStep}.</b> Proven by fork <RunLink runId={fixingFork.runId} />: changing only that
-          step turns <b>FAIL</b> into <b>PASS</b>.{" "}
+          <b>Root cause: step {rootStep}.</b> It is the earliest step where a single change turns <b>FAIL</b> into{" "}
+          <b>PASS</b>, proven by fork <RunLink runId={fixingFork.runId} />.{" "}
           <a className="btn small" href={`#/diff/${run.runId}/${fixingFork.runId}`}>See the diff</a>
+          {otherFixes.length > 0 && (
+            <div className="also">
+              Also fixed later at{" "}
+              {otherFixes.map((f, i) => (
+                <span key={f.runId}>
+                  {i > 0 && ", "}step {f.forkStep} (<RunLink runId={f.runId} />)
+                </span>
+              ))}
+              : those changes work around the bad data, but step {rootStep} is where it went wrong.
+            </div>
+          )}
         </div>
       )}
 
