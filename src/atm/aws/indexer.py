@@ -1,0 +1,81 @@
+"""Indexer Lambda: an uploaded run bundle in S3 becomes Run + Step items in DynamoDB.
+
+Idempotent by design: S3 can deliver the same event more than once, and every item key is
+derived from the projectId, runId and step number. A second delivery writes the same items
+again (a plain overwrite), and there are no counters a duplicate could double.
+"""
+
+from __future__ import annotations
+
+import logging
+import urllib.parse
+from typing import Any
+
+from .common import (
+    BUNDLE_PREFIX,
+    MAX_ANSWER_CHARS,
+    read_json,
+    run_pk,
+    run_sk,
+    step_pk,
+    step_sk,
+    table,
+    to_dynamo,
+)
+
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+
+STEP_FIELDS = (
+    "n", "type", "origin", "name", "toolUseId", "parentStep", "effectClass", "signature",
+    "stopReason", "status", "requestHash", "argsHash", "requestBlob", "responseBlob", "resultBlob", "latencyMs",
+)
+
+
+def run_item(run: dict[str, Any], project_id: str, key: str) -> dict[str, Any]:
+    verdict = run.get("verdict") or {}
+    return {
+        "PK": run_pk(project_id),
+        "SK": run_sk(run.get("createdAt", ""), run["runId"]),
+        "GSI1PK": f"RUN#{run['runId']}",
+        "GSI1SK": "META",
+        "projectId": project_id,
+        "runId": run["runId"],
+        "kind": run.get("kind"),
+        "parentRunId": run.get("parentRunId"),
+        "forkStep": run.get("forkStep"),
+        "agentName": run.get("agentName"),
+        "status": run.get("status"),
+        "createdAt": run.get("createdAt"),
+        "input": (run.get("input") or "")[:MAX_ANSWER_CHARS],
+        "finalAnswer": (run.get("finalAnswer") or "")[:MAX_ANSWER_CHARS],
+        "stepCount": len(run.get("steps", [])),
+        "verdict": verdict.get("passed") if verdict else None,
+        "bundleKey": key,
+    }
+
+
+def index_bundle(key: str) -> dict[str, Any]:
+    parts = key[len(BUNDLE_PREFIX):].split("/")
+    if not key.startswith(BUNDLE_PREFIX) or len(parts) != 2 or not parts[1].endswith(".json"):
+        logger.warning("skipping unexpected key %s", key)
+        return {"skipped": key}
+    project_id = parts[0]
+    run = read_json(key)
+    tbl = table()
+    tbl.put_item(Item=to_dynamo(run_item(run, project_id, key)))
+    with tbl.batch_writer(overwrite_by_pkeys=["PK", "SK"]) as batch:
+        for step in run.get("steps", []):
+            item = {k: step[k] for k in STEP_FIELDS if k in step and step[k] is not None}
+            item.update({"PK": step_pk(run["runId"]), "SK": step_sk(step["n"]), "runId": run["runId"]})
+            batch.put_item(Item=to_dynamo(item))
+    logger.info("indexed %s (%d steps)", run["runId"], len(run.get("steps", [])))
+    return {"indexed": run["runId"], "steps": len(run.get("steps", []))}
+
+
+def handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any]:
+    results = []
+    for record in event.get("Records", []):
+        key = urllib.parse.unquote_plus(record["s3"]["object"]["key"])
+        results.append(index_bundle(key))
+    return {"results": results}
