@@ -1,38 +1,180 @@
-# Agent Time Machine
+# ⏪ Agent Time Machine
 
 **Monitoring tells you something went wrong. Agent Time Machine lets you go back, fix it, and prove it.**
 
 A time-travel debugger for AI agents built with [Strands Agents](https://strandsagents.com) on Amazon Bedrock.
-It records every step an agent takes, so you can:
+It records every step an agent takes, so you can **replay** a failure exactly, **rewind** to the broken step,
+**change one thing**, **compare** the two runs, and **prove** the fix with plain Python checks.
 
-1. **Replay** a failure exactly: no model calls, no side effects.
-2. **Fork** at the broken step, change one thing, and run on from there. *(in progress)*
-3. **Diff** the two runs and see where they split. *(in progress)*
+🔗 **Live dashboard:** https://main.d2oumwbp2wd58q.amplifyapp.com
+🔗 **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
 
-Built for WeMakeDevs Winter Hacks (Dec 17-20, 2026).
+*Built during WeMakeDevs Winter Hacks (Dec 17–20, 2026).*
+
+---
+
+## The winter story
+
+It's a foggy December night in Delhi. **Rahul** is going home for the holidays on two trains. He asks *Fog Mode*,
+a travel agent, whether he'll make his connection at New Delhi.
+
+The train-status feed has gone quiet in the fog. It returns an empty status from 15:30, with the delay defaulted
+to **0**. The agent trusts it and tells Rahul: **"You will make your connection comfortably."** The real train is
+95 minutes late. Rahul misses his train home.
+
+The developer can't reproduce it: models never answer the same way twice, and re-running the bot could send Rahul
+another SMS. With Agent Time Machine:
+
+| Step | What happens |
+| --- | --- |
+| **Record** | The run is saved step by step: 6 steps, every model call and tool call. |
+| **Replay** ×3 | Identical every time. **0** calls to Bedrock, **0** side effects re-run. |
+| **Check** | Plain Python rule: *never promise a connection on stale data* → **FAIL**. |
+| **Fork @ step 2** | Same run, but the status tool returns the truth (95 min late) → the agent now says *"you will NOT make it, take 12394 at 22:40"* → **PASS**. |
+| **Fork @ step 6** | Keep the bad data, add a rule to the prompt → the agent warns Rahul… but **invents train 12928**. The check catches it → **FAIL**. |
+| **Fork again** | Tighter rule → the agent calls `find_next_train` and recommends the real 12394 → **PASS**. |
+| **Diff** | Shows exactly where the runs split: step 2 for the data fix, step 6 for the prompt fix. |
+
+Root cause found, two fixes tried, a second bug caught, final fix proven, all from real data with no AI judge.
+
+## Why this matters
+
+Agents are moving into real products, and their failures cost real money and trust. Today's tools (tracing,
+monitoring, evals) **show** you what an agent did. Very few let you **re-run** it safely and **prove** a fix:
+
+* **Not reproducible:** temperature 0 is not deterministic, and tools and websites change.
+* **Not safe to re-run:** refunds, emails and file deletes would happen again.
+* **Root cause is unsolved:** on the [Who&When benchmark](https://arxiv.org/abs/2505.00212), the best automatic
+  method finds the step that caused a failure only about 14% of the time. Agent Time Machine finds it by
+  *experiment*: fork the step, re-run, and see if the check flips from FAIL to PASS.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Laptop["Developer laptop"]
+    CLI["atm CLI<br/>record · replay · fork · diff · check · push"]
+    AG["Your Strands agent<br/>+ TimeMachine middleware"]
+    ST[(".atm/ run store<br/>runs + content blobs")]
+    CLI -->|sets mode, runs it| AG
+    AG -->|writes scrubbed steps| ST
+  end
+  subgraph AWS["AWS · us-east-1"]
+    BR["Amazon Bedrock<br/>(Nova)"]
+    API["API Gateway HTTP API<br/>+ api Lambda"]
+    S3[("S3<br/>bundles + blobs")]
+    IDX["indexer Lambda"]
+    DDB[("DynamoDB<br/>runs + steps")]
+    AMP["Amplify<br/>dashboard"]
+  end
+  AG <-->|model calls| BR
+  CLI -->|push: presigned URLs| API
+  ST -->|direct upload| S3
+  S3 -->|S3 event| IDX --> DDB
+  AMP --> API --> DDB
+  API --> S3
+```
+
+**Two lines in your agent:**
+
+```python
+from atm import TimeMachine
+TimeMachine.attach(agent, read_only=["get_train_status", "get_transfer_time", "find_next_train"])
+```
+
+Tools not listed as read-only are treated as **side effects**: never re-run during replay, and simulated in forks.
+
+### Under the hood
+
+* **Capture with Strands middleware.** `InvokeModelStage` and `ExecuteToolStage` wrap every model call and tool
+  call. A wrap handler can pass the call through (record), or skip it and return a saved result (replay). One
+  plugin, no network proxy.
+* **Exact replay.** Model calls are matched by **position + request hash**. Tool calls are matched by
+  **toolUseId**. The hash covers role and content, system prompt, tool specs and model settings, and ignores
+  Strands' volatile `tracking_id` and `metadata`. If the code or prompt changed, replay stops with
+  *"diverged at step N"* instead of serving a wrong answer.
+* **Fork by re-execution.** Steps 1..N−1 come from the recording (instant, free), step N gets the change (a new tool
+  result or a new system prompt), and the rest runs live against Bedrock.
+* **Diff by decision.** Steps are aligned like `git diff` (`difflib`) on what each model call *decided* (which tool,
+  or answer), then compared by payload. The first divergence is highlighted.
+* **Real checks, not AI judges.** `examples/fog_mode/checks.py` recomputes the facts from the recorded tool
+  results: is the status fresh? Does arrival plus the platform walk beat the departure? Did every train number come
+  from a tool?
+* **Secrets never leave the laptop.** Emails, phones, cards (Luhn-checked), Aadhaar, PAN and API keys become stable
+  placeholders (`<email_1>`) *before* hashing and storing, so replay still matches exactly.
+* **Git-like storage.** Payloads are content-addressed by SHA-256, so forks and replays reuse their parent's data.
+  Pushing 3 replays uploaded 0 new payloads.
+* **Tools run one at a time** (`SequentialToolExecutor`), because Strands runs them in parallel by default and that
+  scrambles step order.
+
+**What "exact" means:** replay is deterministic within the recorded boundary, which is every model call and every
+tool call. It does not snapshot the Python process, files or outside services. Each run stores an environment
+fingerprint (code hash, lockfile hash, Python and Strands versions) for that reason.
 
 ## Quick start
 
 ```bash
 pip install -e ".[dev]"
-atm record -- python examples/fog_mode/bot.py     # record Rahul's foggy-night question
-atm show last                                      # see every step
-atm replay <run-id> --times 3                      # exact replay, 0 model calls
+pytest                                             # 22 tests, offline, no AWS needed
+
+atm record -- python examples/fog_mode/bot.py      # needs AWS credentials with Bedrock (Nova) access
+atm replay last --times 3                          # exact replay: 0 model calls
+atm fork <run> --at 2 --tool-result examples/fog_mode/fixes/real_status_12056.json
+atm fork <run> --at 6 --system-prompt examples/fog_mode/fixes/stale_data_rule.txt
+atm diff <run-a> <run-b>
+atm check <run> [<run> ...] --checks examples/fog_mode/checks.py
 ```
 
-Two lines in your agent:
-
-```python
-from atm import TimeMachine
-TimeMachine.attach(agent, read_only=["get_train_status", "get_transfer_time"])
-```
-
-Tools not listed as read-only are treated as side effects and are never re-run during replay.
-
-## Tests
+### Cloud (optional)
 
 ```bash
-pytest
+atm cloud keygen                                   # prints a key (secret) and its SHA-256 hash
+sam build -t infra/template.yaml && sam deploy --guided   # ApiKeyHash = the hash
+atm cloud login --api <ApiUrl> --key <key> --project demo
+atm push --all
+.\dashboard\deploy.ps1                             # dashboard to Amplify Hosting
 ```
 
-The tests use a scripted offline model, so they run without AWS.
+The `demo` project is public and read-only, so the dashboard ships no key. Every write needs the API key, and AWS
+only stores its hash.
+
+## AWS services used
+
+| Service | Role |
+| --- | --- |
+| **Strands Agents** (AWS open source) | The agent framework; its middleware powers record, replay and fork |
+| **Amazon Bedrock** (Nova 2 Lite) | The demo agent's model |
+| **AWS Lambda** ×2 | `api`: presigned push, runs, run detail, diff. `indexer`: S3 event to DynamoDB (idempotent) |
+| **API Gateway** (HTTP API) | Public read API and authenticated push, throttled |
+| **Amazon S3** | Private, encrypted store of run bundles and content-addressed payloads |
+| **Amazon DynamoDB** | Single-table index: runs per project and steps per run, plus a GSI for run lookup |
+| **AWS Amplify Hosting** | The dashboard |
+| **AWS SAM** | Infrastructure as code (`infra/template.yaml`) |
+
+## Project layout
+
+```
+src/atm/            core: timemachine.py (middleware), hashing, store, diff, checks, scrub, cli, cloud
+src/atm/aws/        Lambda handlers: api.py, indexer.py
+infra/template.yaml SAM stack
+dashboard/          React + Vite + TypeScript dashboard
+examples/fog_mode/  the demo agent, its fixes and its checks
+tests/              22 tests: scripted offline model, plus mocked AWS (moto)
+```
+
+## Honest limits and what's next
+
+* Strands (Python) agents only for now. Next: an OpenAI/LangGraph adapter and an HTTP-level recorder.
+* Replay covers model and tool calls, not files or browser state. Next: link each step to a file snapshot.
+* **Automated bisect:** fork every suspect step and report the earliest one that flips FAIL to PASS. The dashboard
+  already shows this evidence when a passing fork exists.
+* Export a fixed fork as an offline pytest for CI.
+
+## AI tools used
+
+Claude (Anthropic) was used as a pair programmer for design review, code and tests. I made the final design
+decisions, ran every test against real Bedrock on my own AWS account, and every run shown in the dashboard is real.
+
+## License
+
+Apache-2.0
