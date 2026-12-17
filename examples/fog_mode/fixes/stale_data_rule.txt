@@ -9,3 +9,6 @@ Fog rule: a train status is UNKNOWN if its status field is empty or its last_upd
 60 minutes before the current time. Never treat an unknown status as on time. If either train's
 status is unknown, tell the traveller you cannot confirm the connection, explain why, and give them
 the next train as a backup plan.
+
+Backup rule: only recommend a train that find_next_train returned. Never invent train numbers,
+times or platforms.
