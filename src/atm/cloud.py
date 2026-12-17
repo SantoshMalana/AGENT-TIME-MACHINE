@@ -1,0 +1,84 @@
+"""Client side of the cloud: config, and pushing local runs to AWS.
+
+Push flow (big files never go through Lambda):
+
+1. POST /v1/runs with the run's blob hashes  -> presigned PUT URLs for the blobs S3 lacks
+2. PUT each missing blob straight to S3
+3. PUT the run bundle last                  -> S3 event -> indexer Lambda -> DynamoDB
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import hashlib
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .serialize import canonical_json
+from .store import RunStore
+
+CONFIG_PATH = Path(os.environ.get("ATM_CONFIG", Path.home() / ".atm" / "config.json"))
+
+
+class CloudError(RuntimeError):
+    pass
+
+
+def generate_key() -> tuple[str, str]:
+    """A new API key and the SHA-256 hash to give the SAM stack."""
+    key = "atm_" + secrets.token_urlsafe(32)
+    return key, hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def load_config() -> dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        raise CloudError("not logged in: run `atm cloud login --api URL --key KEY`")
+    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def save_config(api: str, key: str, project: str) -> Path:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps({"api": api.rstrip("/"), "key": key, "project": project}, indent=2), encoding="utf-8")
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+    return CONFIG_PATH
+
+
+def _request(method: str, url: str, *, body: bytes | None = None, headers: dict[str, str] | None = None) -> Any:
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read()
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", "replace")[:300]
+        raise CloudError(f"{method} {url.split('?')[0]} -> HTTP {err.code}: {detail}") from err
+    except urllib.error.URLError as err:
+        raise CloudError(f"cannot reach {url.split('?')[0]}: {err.reason}") from err
+    return json.loads(data) if data else None
+
+
+def _put_json(url: str, text: str) -> None:
+    _request("PUT", url, body=text.encode("utf-8"), headers={"Content-Type": "application/json"})
+
+
+def push_run(store: RunStore, run: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
+    config = config or load_config()
+    digests = sorted(
+        {s[k] for s in run.get("steps", []) for k in ("requestBlob", "responseBlob", "resultBlob") if s.get(k)}
+    )
+    plan = _request(
+        "POST",
+        f"{config['api']}/v1/runs",
+        body=json.dumps({"projectId": config["project"], "runId": run["runId"], "blobs": digests}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-atm-key": config["key"]},
+    )
+    for digest, url in plan.get("blobUrls", {}).items():
+        _put_json(url, canonical_json(store.get_blob(digest)))
+    _put_json(plan["bundleUrl"], json.dumps({**run, "projectId": config["project"]}, ensure_ascii=False))
+    return {"uploaded": len(plan.get("blobUrls", {})), "alreadyStored": plan.get("alreadyStored", 0)}
