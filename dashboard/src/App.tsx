@@ -1,7 +1,20 @@
 import { useEffect, useState } from "react";
+import AppLayout from "@cloudscape-design/components/app-layout";
+import BreadcrumbGroup from "@cloudscape-design/components/breadcrumb-group";
+import SideNavigation from "@cloudscape-design/components/side-navigation";
+import TopNavigation from "@cloudscape-design/components/top-navigation";
+import { Mode, applyMode } from "@cloudscape-design/global-styles";
 import { DiffPage } from "./pages/DiffPage";
 import { RunPage } from "./pages/RunPage";
 import { RunsPage } from "./pages/RunsPage";
+import { shortId } from "./format";
+
+const REPO = "https://github.com/SantoshMalana/AGENT-TIME-MACHINE";
+const LOGO =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#ff9900"/><path d="M15 9 6 16l9 7zM26 9l-9 7 9 7z" fill="#0f1b2a"/></svg>`,
+  );
 
 function useHash(): string {
   const [hash, setHash] = useState(window.location.hash);
@@ -16,32 +29,94 @@ function useHash(): string {
   return hash;
 }
 
-function Route({ hash }: { hash: string }) {
+function loadMode(): Mode {
+  try {
+    return window.localStorage.getItem("atm-mode") === "dark" ? Mode.Dark : Mode.Light;
+  } catch {
+    return Mode.Light;
+  }
+}
+
+function parse(hash: string): { page: "runs" | "run" | "diff"; a?: string; b?: string } {
   const path = hash.replace(/^#/, "") || "/";
   const run = path.match(/^\/run\/([^/]+)$/);
-  if (run) return <RunPage runId={decodeURIComponent(run[1])} />;
+  if (run) return { page: "run", a: decodeURIComponent(run[1]) };
   const diff = path.match(/^\/diff\/([^/]+)\/([^/]+)$/);
-  if (diff) return <DiffPage a={decodeURIComponent(diff[1])} b={decodeURIComponent(diff[2])} />;
-  return <RunsPage />;
+  if (diff) return { page: "diff", a: decodeURIComponent(diff[1]), b: decodeURIComponent(diff[2]) };
+  return { page: "runs" };
 }
 
 export function App() {
   const hash = useHash();
+  const route = parse(hash);
+  const [mode, setMode] = useState<Mode>(loadMode);
+
+  useEffect(() => {
+    applyMode(mode);
+    try {
+      window.localStorage.setItem("atm-mode", mode === Mode.Dark ? "dark" : "light");
+    } catch {
+      /* private window: keep the default */
+    }
+  }, [mode]);
+
+  const crumbs = [{ text: "Agent Time Machine", href: "#/" }, { text: "Runs", href: "#/" }];
+  if (route.page === "run" && route.a) crumbs.push({ text: `Run ${shortId(route.a)}`, href: hash });
+  if (route.page === "diff" && route.a && route.b) {
+    crumbs.push({ text: `Compare ${shortId(route.a)} vs ${shortId(route.b)}`, href: hash });
+  }
+
   return (
-    <div className="app">
-      <header className="top">
-        <a href="#/" className="brand">
-          <span className="logo">⏪</span> Agent Time Machine
-        </a>
-        <span className="tagline">Monitoring tells you something went wrong. This lets you go back, fix it, and prove it.</span>
-      </header>
-      <main>
-        <Route hash={hash} />
-      </main>
-      <footer>
-        Built on Strands Agents · Amazon Bedrock (Nova) · Lambda · API Gateway · DynamoDB · S3 · Amplify ·{" "}
-        <a href="https://github.com/SantoshMalana/AGENT-TIME-MACHINE">GitHub</a>
-      </footer>
-    </div>
+    <>
+      <div id="top-nav">
+        <TopNavigation
+          identity={{ href: "#/", title: "Agent Time Machine", logo: { src: LOGO, alt: "Agent Time Machine" } }}
+          utilities={[
+            {
+              type: "button",
+              text: mode === Mode.Dark ? "Light mode" : "Dark mode",
+              iconName: mode === Mode.Dark ? "suggestions" : "star",
+              onClick: () => setMode(mode === Mode.Dark ? Mode.Light : Mode.Dark),
+            },
+            { type: "button", text: "GitHub", href: REPO, external: true, externalIconAriaLabel: "(opens in a new tab)" },
+          ]}
+        />
+      </div>
+      <AppLayout
+        headerSelector="#top-nav"
+        toolsHide
+        breadcrumbs={<BreadcrumbGroup items={crumbs} ariaLabel="Breadcrumbs" />}
+        navigation={
+          <SideNavigation
+            header={{ href: "#/", text: "Agent Time Machine" }}
+            activeHref={route.page === "runs" ? "#/" : hash}
+            items={[
+              { type: "link", text: "Runs", href: "#/" },
+              { type: "divider" },
+              {
+                type: "section",
+                text: "How it works",
+                items: [
+                  { type: "link", text: "Record · Replay · Fork", href: `${REPO}#how-it-works`, external: true },
+                  { type: "link", text: "The winter story", href: `${REPO}#the-winter-story`, external: true },
+                  { type: "link", text: "Architecture on AWS", href: `${REPO}#aws-services-used`, external: true },
+                ],
+              },
+              { type: "divider" },
+              { type: "link", text: "GitHub repository", href: REPO, external: true },
+            ]}
+          />
+        }
+        content={
+          route.page === "run" && route.a ? (
+            <RunPage runId={route.a} />
+          ) : route.page === "diff" && route.a && route.b ? (
+            <DiffPage a={route.a} b={route.b} />
+          ) : (
+            <RunsPage />
+          )
+        }
+      />
+    </>
   );
 }
