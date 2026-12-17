@@ -7,6 +7,7 @@ import Container from "@cloudscape-design/components/container";
 import ContentLayout from "@cloudscape-design/components/content-layout";
 import Header from "@cloudscape-design/components/header";
 import SpaceBetween from "@cloudscape-design/components/space-between";
+import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
 import { listRuns, type RunSummary } from "../api";
 import { ErrorBox, KindBadge, Loading, RunLink, Verdict, useAsync } from "../components";
@@ -76,10 +77,29 @@ export function RunsPage() {
         columnDefinitions={[
           { id: "run", header: "Run", cell: (r) => <RunLink runId={r.runId} />, isRowHeader: true },
           { id: "kind", header: "Kind", cell: (r) => <KindBadge run={r} /> },
-          { id: "checks", header: "Checks", cell: (r) => <Verdict verdict={r.verdict} /> },
+          {
+            id: "checks",
+            header: "Checks",
+            cell: (r) =>
+              r.status === "unchanged" ? (
+                <StatusIndicator type="stopped">Data unchanged</StatusIndicator>
+              ) : (
+                <Verdict verdict={r.verdict} />
+              ),
+          },
           { id: "steps", header: "Steps", cell: (r) => r.stepCount },
           { id: "created", header: "Created (IST)", cell: (r) => when(r.createdAt) },
-          { id: "answer", header: "Agent's answer", cell: (r) => oneLine(r.finalAnswer, 90), maxWidth: 420 },
+          {
+            id: "answer",
+            header: "Agent's answer",
+            cell: (r) =>
+              r.status === "unchanged" ? (
+                <Box color="text-body-secondary">Stopped early: re-fetched data was identical</Box>
+              ) : (
+                oneLine(r.finalAnswer, 90)
+              ),
+            maxWidth: 420,
+          },
           {
             id: "actions",
             header: "",
