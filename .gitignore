@@ -1,0 +1,34 @@
+# Secrets - never commit
+.env
+.env.*
+*.pem
+.aws/
+credentials
+
+# Agent Time Machine local run store
+.atm/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Node / dashboard
+node_modules/
+dashboard/dist/
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
