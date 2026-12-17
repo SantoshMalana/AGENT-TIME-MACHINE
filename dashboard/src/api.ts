@@ -1,8 +1,11 @@
-// Read-only client for the Agent Time Machine HTTP API (public demo project, no key).
+// Client for the Agent Time Machine HTTP API. Reads need no key (public projects only); the
+// playground routes run the built-in Fog Mode agent on Amazon Bedrock, with server-side limits.
 
 export const API_URL: string =
   (import.meta.env.VITE_ATM_API as string | undefined) ?? "https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com";
 export const PROJECT: string = (import.meta.env.VITE_ATM_PROJECT as string | undefined) ?? "demo";
+export const PLAYGROUND = "playground";
+export const PLAY_ENABLED: boolean = (import.meta.env.VITE_ATM_PLAYGROUND as string | undefined) !== "0";
 
 export type Origin = "live" | "replayed" | "overridden" | "simulated" | "live-after-fork" | "refreshed";
 
@@ -22,6 +25,7 @@ export interface Step {
   responseBlob?: string;
   resultBlob?: string;
   latencyMs?: number;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
 }
 
 export interface CheckResult {
@@ -82,11 +86,23 @@ export interface RunSummary {
   stepCount: number;
   verdict: boolean | null;
   purpose?: string | null;
+  rootCauseStep?: number | null;
+  modelCallsLive?: number;
+  modelCallsReplayed?: number;
+  tokensLive?: number;
+  tokensReplayed?: number;
+}
+
+export interface RunMeta {
+  projectId?: string;
+  bisectStatus?: "running" | "done" | "failed" | "nothing" | null;
+  bisectError?: string | null;
 }
 
 export interface RunDetail {
   run: Run;
   blobs: Record<string, any>;
+  meta?: RunMeta;
 }
 
 export interface DiffRow {
@@ -120,29 +136,42 @@ async function get<T>(path: string): Promise<T> {
   return body as T;
 }
 
-let runsCache: Promise<RunSummary[]> | null = null;
+const runsCache = new Map<string, Promise<RunSummary[]>>();
 const detailCache = new Map<string, Promise<RunDetail>>();
 
-export function listRuns(refresh = false): Promise<RunSummary[]> {
-  if (!runsCache || refresh) {
-    runsCache = (async () => {
+export function listRuns(refresh = false, project: string = PROJECT): Promise<RunSummary[]> {
+  if (!runsCache.has(project) || refresh) {
+    const p = (async () => {
       const all: RunSummary[] = [];
       let cursor: string | null = null;
       do {
         const query: string = cursor ? `?limit=100&cursor=${encodeURIComponent(cursor)}` : "?limit=100";
-        const page: { items: RunSummary[]; nextCursor: string | null } = await get(`/v1/projects/${PROJECT}/runs${query}`);
+        const page: { items: RunSummary[]; nextCursor: string | null } = await get(
+          `/v1/projects/${encodeURIComponent(project)}/runs${query}`,
+        );
         all.push(...page.items);
         cursor = page.nextCursor;
       } while (cursor && all.length < 500);
       return all;
     })();
-    runsCache.catch(() => (runsCache = null));
+    p.catch(() => runsCache.delete(project));
+    runsCache.set(project, p);
   }
-  return runsCache;
+  return runsCache.get(project)!;
 }
 
-export function getRun(runId: string): Promise<RunDetail> {
-  if (!detailCache.has(runId)) {
+/** Runs of the featured project plus the playground (forks of demo runs made by visitors live there). */
+export async function listAllRuns(refresh = false): Promise<RunSummary[]> {
+  const [main, play] = await Promise.all([
+    listRuns(refresh, PROJECT),
+    PLAY_ENABLED ? listRuns(refresh, PLAYGROUND).catch(() => [] as RunSummary[]) : Promise.resolve([] as RunSummary[]),
+  ]);
+  const seen = new Set(main.map((r) => r.runId));
+  return [...main, ...play.filter((r) => !seen.has(r.runId))];
+}
+
+export function getRun(runId: string, fresh = false): Promise<RunDetail> {
+  if (!detailCache.has(runId) || fresh) {
     const p = get<RunDetail>(`/v1/runs/${encodeURIComponent(runId)}`);
     p.catch(() => detailCache.delete(runId));
     detailCache.set(runId, p);
@@ -153,3 +182,59 @@ export function getRun(runId: string): Promise<RunDetail> {
 export function getDiff(a: string, b: string): Promise<DiffResult> {
   return get<DiffResult>(`/v1/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
 }
+
+// ---- playground -------------------------------------------------------------------------------
+
+export interface PlayResult {
+  runId: string;
+  kind: Run["kind"];
+  status: string;
+  passed: boolean | null;
+  finalAnswer: string;
+  steps: number;
+  identical?: boolean;
+}
+
+export class PlayError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new PlayError("Could not reach the playground. Check your connection and try again.", 0, "network");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 429 && !data?.error) {
+      throw new PlayError("The playground is busy right now. Please wait a few seconds and try again.", 429, "throttled");
+    }
+    if ((res.status === 503 || res.status === 504) && !data?.error) {
+      throw new PlayError("The agent took too long to answer. Please try again.", res.status, "timeout");
+    }
+    throw new PlayError(data?.error?.message ?? `Request failed (HTTP ${res.status})`, res.status, data?.error?.code ?? "error");
+  }
+  // New runs exist now: the next listing must not come from the cache.
+  runsCache.clear();
+  return data as T;
+}
+
+export const play = {
+  ask: (question: string) => post<PlayResult>("/v1/play/ask", { question }),
+  replay: (runId: string) => post<PlayResult>("/v1/play/replay", { runId }),
+  fork: (runId: string, at: number, change: { toolResult: unknown } | { systemPrompt: string }) =>
+    post<PlayResult>("/v1/play/fork", { runId, at, ...change }),
+  bisect: (runId: string) => post<{ status: string }>("/v1/play/bisect", { runId }),
+};

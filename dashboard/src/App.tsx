@@ -4,7 +4,9 @@ import BreadcrumbGroup from "@cloudscape-design/components/breadcrumb-group";
 import SideNavigation from "@cloudscape-design/components/side-navigation";
 import TopNavigation from "@cloudscape-design/components/top-navigation";
 import { Mode, applyMode } from "@cloudscape-design/global-styles";
+import { PLAY_ENABLED } from "./api";
 import { DiffPage } from "./pages/DiffPage";
+import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { RunPage } from "./pages/RunPage";
 import { RunsPage } from "./pages/RunsPage";
 import { shortId } from "./format";
@@ -37,8 +39,9 @@ function loadMode(): Mode {
   }
 }
 
-function parse(hash: string): { page: "runs" | "run" | "diff"; a?: string; b?: string } {
+function parse(hash: string): { page: "runs" | "run" | "diff" | "playground"; a?: string; b?: string } {
   const path = hash.replace(/^#/, "") || "/";
+  if (path === "/playground") return { page: "playground" };
   const run = path.match(/^\/run\/([^/]+)$/);
   if (run) return { page: "run", a: decodeURIComponent(run[1]) };
   const diff = path.match(/^\/diff\/([^/]+)\/([^/]+)$/);
@@ -60,7 +63,10 @@ export function App() {
     }
   }, [mode]);
 
-  const crumbs = [{ text: "Agent Time Machine", href: "#/" }, { text: "Runs", href: "#/" }];
+  const crumbs =
+    route.page === "playground"
+      ? [{ text: "Agent Time Machine", href: "#/" }, { text: "Try it yourself", href: "#/playground" }]
+      : [{ text: "Agent Time Machine", href: "#/" }, { text: "Runs", href: "#/" }];
   if (route.page === "run" && route.a) crumbs.push({ text: `Run ${shortId(route.a)}`, href: hash });
   if (route.page === "diff" && route.a && route.b) {
     crumbs.push({ text: `Compare ${shortId(route.a)} vs ${shortId(route.b)}`, href: hash });
@@ -78,6 +84,9 @@ export function App() {
               iconName: mode === Mode.Dark ? "suggestions" : "star",
               onClick: () => setMode(mode === Mode.Dark ? Mode.Light : Mode.Dark),
             },
+            ...(PLAY_ENABLED
+              ? [{ type: "button" as const, text: "Try it yourself", href: "#/playground", iconName: "caret-right-filled" as const }]
+              : []),
             { type: "button", text: "GitHub", href: REPO, external: true, externalIconAriaLabel: "(opens in a new tab)" },
           ]}
         />
@@ -92,6 +101,7 @@ export function App() {
             activeHref={route.page === "runs" ? "#/" : hash}
             items={[
               { type: "link", text: "Runs", href: "#/" },
+              ...(PLAY_ENABLED ? [{ type: "link" as const, text: "Try it yourself", href: "#/playground" }] : []),
               { type: "divider" },
               {
                 type: "section",
@@ -110,6 +120,8 @@ export function App() {
         content={
           route.page === "run" && route.a ? (
             <RunPage runId={route.a} />
+          ) : route.page === "playground" ? (
+            <PlaygroundPage />
           ) : route.page === "diff" && route.a && route.b ? (
             <DiffPage a={route.a} b={route.b} />
           ) : (

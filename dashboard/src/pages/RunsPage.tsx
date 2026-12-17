@@ -9,7 +9,7 @@ import Header from "@cloudscape-design/components/header";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
-import { listRuns, type RunSummary } from "../api";
+import { PLAY_ENABLED, listRuns, type RunSummary } from "../api";
 import { ErrorBox, KindBadge, Loading, RunLink, Verdict, useAsync } from "../components";
 import { oneLine, when } from "../format";
 
@@ -22,6 +22,10 @@ function Stat({ label, value }: { label: string; value: string | number }) {
       </Box>
     </div>
   );
+}
+
+function sum(runs: RunSummary[], key: "modelCallsReplayed" | "tokensReplayed"): number {
+  return runs.reduce((total, r) => total + (r[key] ?? 0), 0);
 }
 
 export function RunsPage() {
@@ -41,11 +45,13 @@ export function RunsPage() {
   ) : (
     <SpaceBetween size="l">
       <Container header={<Header variant="h2">At a glance</Header>}>
-        <ColumnLayout columns={4} variant="text-grid">
+        <ColumnLayout columns={3} variant="text-grid">
           <Stat label="Total runs" value={runs.length} />
           <Stat label="Exact replays" value={runs.filter((r) => r.kind === "replay").length} />
           <Stat label="Forks tried" value={runs.filter((r) => r.kind === "fork").length} />
           <Stat label="Fixes proven (PASS)" value={runs.filter((r) => r.kind === "fork" && r.verdict === true).length} />
+          <Stat label="Model calls served from recordings" value={sum(runs, "modelCallsReplayed")} />
+          <Stat label="Tokens not spent again" value={sum(runs, "tokensReplayed").toLocaleString("en-IN")} />
         </ColumnLayout>
       </Container>
 
@@ -123,6 +129,13 @@ export function RunsPage() {
         <SpaceBetween size="m">
           <Header
             variant="h1"
+            actions={
+              PLAY_ENABLED ? (
+                <Button variant="primary" href="#/playground">
+                  Try it yourself
+                </Button>
+              ) : undefined
+            }
             description="Every run below was recorded step by step. Replays re-run a recording exactly, with no model calls and no side effects. Forks go back to one step, change it, and run on live. Pass/fail comes from plain Python checks, not an AI judge."
           >
             Rewind an AI agent. Change one thing. Prove the fix.

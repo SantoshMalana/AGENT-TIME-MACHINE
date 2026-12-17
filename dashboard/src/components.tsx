@@ -118,11 +118,13 @@ export function StepSection({
   step,
   tone,
   note,
+  actions,
 }: {
   detail: RunDetail;
   step: Step;
   tone?: "root-cause" | "changed" | null;
   note?: string | null;
+  actions?: ReactNode;
 }) {
   const isModel = step.type === "model";
   const msg = isModel ? modelMessage(detail, step) : null;
@@ -140,6 +142,7 @@ export function StepSection({
             <StepKind step={step} />
             {step.effectClass === "effect" && <Badge color="severity-low">Side effect</Badge>}
             <OriginBadge origin={step.origin} />
+            {actions}
           </SpaceBetween>
         }
       >

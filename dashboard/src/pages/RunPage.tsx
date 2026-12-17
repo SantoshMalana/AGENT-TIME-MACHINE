@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import Alert from "@cloudscape-design/components/alert";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
@@ -9,30 +10,46 @@ import KeyValuePairs from "@cloudscape-design/components/key-value-pairs";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
-import { getRun, listRuns, type RunSummary } from "../api";
+import { getRun, listAllRuns, type RunSummary, type Step } from "../api";
 import { ErrorBox, KindBadge, Loading, RunLink, StepSection, Verdict, useAsync } from "../components";
 import { Markdown, shortId, when } from "../format";
+import { ForkHereButton, ForkModal, PlayPanel, canPlay } from "../playground";
+
+function tokens(steps: Step[], replayed: boolean): number {
+  return steps
+    .filter((s) => s.type === "model" && (s.origin === "replayed") === replayed)
+    .reduce((t, s) => t + (s.usage?.totalTokens ?? (s.usage?.inputTokens ?? 0) + (s.usage?.outputTokens ?? 0)), 0);
+}
 
 export function RunPage({ runId }: { runId: string }) {
-  const { data, error } = useAsync(() => Promise.all([getRun(runId), listRuns()]), [runId]);
+  const [version, setVersion] = useState(0);
+  const [forkStep, setForkStep] = useState<Step | null>(null);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  const { data, error } = useAsync(
+    () => Promise.all([getRun(runId, version > 0), listAllRuns(version > 0)]),
+    [runId, version],
+  );
   if (error) return <ErrorBox message={error} />;
   if (!data) return <Loading what="Loading run" />;
   const [detail, runs] = data;
   const run = detail.run;
   const verdict = run.verdict ?? null;
+  const playable = canPlay(detail);
 
   // Evidence-based root cause (bisect rule): the EARLIEST step whose fork turns this failing run into a pass.
   const forks: RunSummary[] = runs.filter((r) => r.parentRunId === run.runId && r.kind === "fork");
-  const passingForks =
+  const allPassingForks =
     verdict && !verdict.passed
       ? forks.filter((f) => f.verdict === true && f.forkStep).sort((x, y) => (x.forkStep ?? 0) - (y.forkStep ?? 0))
       : [];
+  // A data root cause is always a tool step; prompt forks are workarounds, not causes.
+  const passingForks = allPassingForks.filter((f) => run.steps[(f.forkStep ?? 0) - 1]?.type === "tool");
   const bisect = run.bisect ?? null;
   const bisectRoot = bisect?.rootCause ?? null;
   const fixingFork = passingForks[0];
   const rootStep = bisectRoot?.step ?? fixingFork?.forkStep ?? null;
   // Later fixes (one per step) that are not the root cause, e.g. a prompt change that works around bad data.
-  const otherFixes = passingForks
+  const otherFixes = allPassingForks
     .filter((f) => rootStep != null && (f.forkStep ?? 0) > rootStep && f.purpose !== "bisect")
     .filter((f, i, all) => all.findIndex((g) => g.forkStep === f.forkStep) === i);
   const proofRunId =
@@ -120,6 +137,8 @@ export function RunPage({ runId }: { runId: string }) {
           </Alert>
         )}
 
+        {playable && <PlayPanel key={run.runId} detail={detail} onChanged={reload} />}
+
         <Container header={<Header variant="h2">Run details</Header>}>
           <KeyValuePairs
             columns={4}
@@ -142,6 +161,8 @@ export function RunPage({ runId }: { runId: string }) {
                 value: run.steps.filter((s) => s.type === "model" && s.origin === "replayed").length,
               },
               { label: "Original run", value: run.parentRunId ? <RunLink runId={run.parentRunId} /> : "—" },
+              { label: "Tokens used live", value: tokens(run.steps, false).toLocaleString("en-IN") },
+              { label: "Tokens served from recording", value: tokens(run.steps, true).toLocaleString("en-IN") },
             ]}
           />
         </Container>
@@ -261,7 +282,16 @@ export function RunPage({ runId }: { runId: string }) {
                     : step.origin === "simulated"
                       ? "Side effect not executed during the fork"
                       : null;
-              return <StepSection key={step.n} detail={detail} step={step} tone={tone} note={note} />;
+              return (
+                <StepSection
+                  key={step.n}
+                  detail={detail}
+                  step={step}
+                  tone={tone}
+                  note={note}
+                  actions={playable && run.status === "completed" ? <ForkHereButton step={step} onFork={setForkStep} /> : null}
+                />
+              );
             })}
           </SpaceBetween>
         </Container>
@@ -295,6 +325,7 @@ export function RunPage({ runId }: { runId: string }) {
           />
         )}
       </SpaceBetween>
+      {forkStep && <ForkModal detail={detail} step={forkStep} onDismiss={() => setForkStep(null)} />}
     </ContentLayout>
   );
 }

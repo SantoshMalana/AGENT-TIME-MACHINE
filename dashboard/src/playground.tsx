@@ -1,0 +1,290 @@
+// Playground controls: replay, fork a step, and find the root cause, on the real agent in AWS.
+
+import { useEffect, useState } from "react";
+import Alert from "@cloudscape-design/components/alert";
+import Box from "@cloudscape-design/components/box";
+import Button from "@cloudscape-design/components/button";
+import Container from "@cloudscape-design/components/container";
+import FormField from "@cloudscape-design/components/form-field";
+import Header from "@cloudscape-design/components/header";
+import Modal from "@cloudscape-design/components/modal";
+import SpaceBetween from "@cloudscape-design/components/space-between";
+import StatusIndicator from "@cloudscape-design/components/status-indicator";
+import Textarea from "@cloudscape-design/components/textarea";
+import { PLAYGROUND, PLAY_ENABLED, PROJECT, getRun, play, type RunDetail, type Step } from "./api";
+import fixtures from "./demo-fixtures.json";
+import { toolArgs, toolResult } from "./format";
+
+const MAX_EDIT = 4000;
+const MY_RUNS = "atm-my-runs";
+
+export function rememberRun(runId: string, label: string): void {
+  try {
+    const list = myRuns().filter((r) => r.runId !== runId);
+    list.unshift({ runId, label, at: new Date().toISOString() });
+    window.localStorage.setItem(MY_RUNS, JSON.stringify(list.slice(0, 30)));
+  } catch {
+    /* storage unavailable: the run is still public in the playground list */
+  }
+}
+
+export function myRuns(): { runId: string; label: string; at: string }[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(MY_RUNS) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r.runId === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the playground can act on this run (only the built-in demo agent, only public runs). */
+export function canPlay(detail: RunDetail): boolean {
+  const project = detail.meta?.projectId ?? PROJECT;
+  return PLAY_ENABLED && detail.run.agentName === "fog-mode" && (project === PROJECT || project === PLAYGROUND);
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function systemPromptOf(detail: RunDetail, step: Step): string {
+  const blob = detail.blobs[step.requestBlob];
+  const prompt = blob?.system_prompt;
+  return typeof prompt === "string" ? prompt : "";
+}
+
+/** "Fork here" dialog: edit one tool result (tool step) or the system prompt from this step on (model step). */
+export function ForkModal({ detail, step, onDismiss }: { detail: RunDetail; step: Step; onDismiss: () => void }) {
+  const isTool = step.type === "tool";
+  const original = isTool ? JSON.stringify(toolResult(detail, step), null, 2) : systemPromptOf(detail, step);
+  const [text, setText] = useState(original);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const args = isTool ? toolArgs(detail, step) : {};
+  const realStatusFits = isTool && step.name === "get_train_status" && String(args.train_number ?? "") === "12056";
+
+  let parseError: string | null = null;
+  let parsed: unknown = undefined;
+  if (isTool) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parseError = "This must be valid JSON, for example {\"status\": \"on time\"}.";
+    }
+  }
+  const tooLong = text.length > MAX_EDIT;
+  const unchanged = text.trim() === original.trim();
+  const invalid = !!parseError || tooLong || unchanged || !text.trim();
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const change = isTool ? { toolResult: parsed } : { systemPrompt: text };
+      const fork = await play.fork(detail.run.runId, step.n, change);
+      rememberRun(fork.runId, `Fork at step ${step.n}`);
+      window.location.hash = `#/diff/${detail.run.runId}/${fork.runId}`;
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      visible
+      size="large"
+      onDismiss={() => !busy && onDismiss()}
+      header={isTool ? `Fork at step ${step.n}: change what ${step.name} returned` : `Fork at step ${step.n}: change the system prompt`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button variant="link" disabled={busy} onClick={onDismiss}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={busy} disabled={invalid} onClick={submit}>
+              Fork and run live
+            </Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <SpaceBetween size="m">
+        <Box color="text-body-secondary">
+          {step.n === 1 ? "" : step.n === 2 ? "Step 1 is replayed from the recording at no cost. " : `Steps 1 to ${step.n - 1} are replayed from the recording at no cost. `}
+          {isTool
+            ? `Step ${step.n} returns your data instead of the recorded result.`
+            : `Model calls from step ${step.n} on use your system prompt.`}{" "}
+          Everything after runs live on Amazon Bedrock; the SMS is simulated, never sent. The checks then decide PASS or FAIL.
+        </Box>
+        <FormField
+          label={isTool ? "New tool result (JSON)" : "System prompt"}
+          errorText={parseError ?? (tooLong ? `Keep it under ${MAX_EDIT} characters.` : undefined)}
+          constraintText={unchanged ? "Change something to fork." : `${text.length} / ${MAX_EDIT} characters`}
+          secondaryControl={
+            realStatusFits ? (
+              <Button onClick={() => setText(JSON.stringify(fixtures.realStatus12056, null, 2))}>Use the real status</Button>
+            ) : !isTool ? (
+              <Button onClick={() => setText(fixtures.staleDataRulePrompt)}>Add the fog rule</Button>
+            ) : undefined
+          }
+        >
+          <Textarea value={text} onChange={({ detail: d }) => setText(d.value)} rows={isTool ? 12 : 14} spellcheck={false} disabled={busy} />
+        </FormField>
+        {realStatusFits && (
+          <Box variant="small" color="text-body-secondary">
+            "Use the real status" fills in what the railway reported later that evening: 12056 was 95 minutes late, arriving
+            at 21:15.
+          </Box>
+        )}
+        {!isTool && (
+          <Box variant="small" color="text-body-secondary">
+            "Add the fog rule" adds two rules: treat empty or stale status as unknown, and only recommend trains the tools returned.
+          </Box>
+        )}
+        {busy && <StatusIndicator type="loading">Running the fork live on Amazon Bedrock. This usually takes 10 to 30 seconds.</StatusIndicator>}
+        {error && (
+          <Alert type="error" header="The fork did not run">
+            {error}
+          </Alert>
+        )}
+      </SpaceBetween>
+    </Modal>
+  );
+}
+
+/** Panel on the run page: replay exactly, find the root cause, and how to fork. */
+export function PlayPanel({ detail, onChanged }: { detail: RunDetail; onChanged: () => void }) {
+  const run = detail.run;
+  const isPlayground = detail.meta?.projectId === PLAYGROUND;
+  const failing = run.verdict?.passed === false;
+  const [busy, setBusy] = useState<"replay" | "bisect" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [searching, setSearching] = useState(detail.meta?.bisectStatus === "running");
+
+  // Poll while a root-cause search runs (it is an async Lambda job).
+  useEffect(() => {
+    if (!searching) return;
+    let alive = true;
+    const started = Date.now();
+    const tick = async () => {
+      if (!alive) return;
+      try {
+        const fresh = await getRun(run.runId, true);
+        const status = fresh.meta?.bisectStatus;
+        if (status && status !== "running") {
+          setSearching(false);
+          if (status === "failed") setError(fresh.meta?.bisectError || "The root-cause search failed. Please try again.");
+          else onChanged();
+          return;
+        }
+      } catch {
+        /* transient: keep polling */
+      }
+      if (Date.now() - started > 5 * 60 * 1000) {
+        setSearching(false);
+        setError("The root-cause search is taking longer than expected. Refresh this page in a minute.");
+        return;
+      }
+      window.setTimeout(tick, 5000);
+    };
+    const first = window.setTimeout(tick, 5000);
+    return () => {
+      alive = false;
+      window.clearTimeout(first);
+    };
+  }, [searching, run.runId, onChanged]);
+
+  if (run.status !== "completed") return null;
+
+  const replay = async () => {
+    setBusy("replay");
+    setError(null);
+    try {
+      const result = await play.replay(run.runId);
+      rememberRun(result.runId, "Replay");
+      window.location.hash = `#/diff/${run.runId}/${result.runId}`;
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(null);
+    }
+  };
+
+  const bisect = async () => {
+    setBusy("bisect");
+    setError(null);
+    try {
+      await play.bisect(run.runId);
+      setSearching(true);
+    } catch (err) {
+      setError(errorText(err));
+    }
+    setBusy(null);
+  };
+
+  const canBisect = isPlayground && failing && !run.bisect;
+
+  return (
+    <Container
+      header={
+        <Header
+          variant="h2"
+          description="These buttons run the real agent on AWS Lambda and Amazon Bedrock. Results are saved as new public runs."
+          actions={
+            <SpaceBetween direction="horizontal" size="xs">
+              <Button onClick={replay} loading={busy === "replay"} disabled={busy !== null || searching}>
+                Replay exactly
+              </Button>
+              {canBisect && (
+                <Button variant="primary" onClick={bisect} loading={busy === "bisect"} disabled={busy !== null || searching}>
+                  Find root cause
+                </Button>
+              )}
+            </SpaceBetween>
+          }
+        >
+          Try it on this run
+        </Header>
+      }
+    >
+      <SpaceBetween size="s">
+        <Box>
+          <b>Replay exactly</b> re-runs this recording with zero model calls and no side effects, then shows the diff (it
+          should be identical). <b>Fork here</b>, on any step in the timeline below, goes back to that step, lets you change
+          its data or the system prompt, and runs the rest live.
+          {canBisect && (
+            <>
+              {" "}
+              <b>Find root cause</b> re-fetches each tool step with today's data and re-runs the agent to see which one
+              turns FAIL into PASS.
+            </>
+          )}
+        </Box>
+        {busy === "replay" && <StatusIndicator type="loading">Replaying from the recording</StatusIndicator>}
+        {searching && (
+          <Alert type="info" header="Searching for the root cause">
+            <StatusIndicator type="loading">
+              Re-fetching each tool step with today's data and re-running the agent on Amazon Bedrock. This takes about a
+              minute; the results appear here when it finishes.
+            </StatusIndicator>
+          </Alert>
+        )}
+        {error && (
+          <Alert type="error" dismissible onDismiss={() => setError(null)} header="That did not work">
+            {error}
+          </Alert>
+        )}
+      </SpaceBetween>
+    </Container>
+  );
+}
+
+/** Button for a timeline step. */
+export function ForkHereButton({ step, onFork }: { step: Step; onFork: (step: Step) => void }) {
+  if (step.effectClass === "effect") return null; // a side effect's result cannot fix anything upstream
+  return (
+    <Button variant="inline-link" onClick={() => onFork(step)} ariaLabel={`Fork at step ${step.n}`}>
+      Fork here
+    </Button>
+  );
+}
