@@ -91,6 +91,8 @@ A fork of run R at step N:
 
 Tools are classed as `read` (an allowlist given by the developer) or `effect` (everything else). After the fork point, effect tools are **simulated**: the call is recorded but never executed. An unlisted tool is treated as an effect, because it is safer to skip a read than to repeat a payment, an SMS or a booking.
 
+To make this visible rather than claimed, the demo agents' effects can be real: with `ATM_ALERT_TOPIC_ARN` set, Fog Mode's alert and Blanket Run's dispatch publish to an **Amazon SNS** topic (the stack creates it). `atm demo` counts what was really sent: 1 by the recording, 0 by three replays, 0 by the fork. The playground Lambda never receives the topic, so the public cannot trigger messages.
+
 ### 3.4 Storage: content-addressed blobs
 
 Payloads (requests, responses, tool results) are stored once, under the SHA-256 of their canonical JSON. A run file holds only the step metadata and blob digests. A replay or fork shares almost every payload with its source run. In the Fog Mode demo, 160 payload references point to 60 unique files, a 52% saving. The same digests make S3 uploads idempotent: `atm push` asks the API which blobs are missing and uploads only those.
@@ -107,7 +109,7 @@ Scrubbing happens on the developer's machine, so the cloud never receives the ra
 
 ### 3.6 Pass/fail: plain Python checks, not an AI judge
 
-A check is a function `check_*(run) -> bool | (bool, message)` over a read-only `RunView`: the tool calls, their parsed results, and the final answer. The checks are deterministic, cost nothing, and can be reviewed like any other code. An AI judge would bring back the non-determinism that replay exists to remove. A check that crashes counts as a failed check and shows the reason.
+A check is a function `check_*(run) -> bool | (bool, message)` over a read-only `RunView`: the tool calls, their parsed results, and the final answer. A check may also return `None` ("not applicable", for example no train was looked up); the run passes when every applicable check passes, and a run where nothing applies is reported as not applicable rather than as a pass. The checks are deterministic, cost nothing, and can be reviewed like any other code. An AI judge would bring back the non-determinism that replay exists to remove. A check that crashes counts as a failed check and shows the reason.
 
 ### 3.7 Diff
 
@@ -135,7 +137,18 @@ That is a specific, testable answer.
 
 **Specificity rule:** `remove` is still available, but it now tests every step, and it reports **inconclusive** when every tested step flips. A cause that is not specific to one step is not a root cause.
 
-Verdicts: `confirmed` means every try flipped; `probable` means some did; `no effect` means none did. Repeats are needed because the steps after the fork run live and are not deterministic.
+**The formal names.** Refresh is a *surgical* intervention in Pearl's sense: it sets one variable, the step's data, to its actual true value and holds everything upstream fixed (replay). Remove is a *fat-handed* intervention: it changes the data and also tells the model that data is missing, which by itself changes behaviour. The same confound is known in feature attribution, where erasing inputs creates out-of-distribution inputs (ROAR, Hooker et al. 2019).
+
+**Third version, a control group.** "3 of 3 forks passed" still has a hole: maybe a plain rerun would have passed too, because the steps after the fork run live and the model is not deterministic. So for every step that flips, bisect also runs the same fork with the step's **original** data (a placebo, as in ReplayRCA's scoring) the same number of times, and compares the two groups with Fisher's exact test (one-sided, exact, valid for tiny samples):
+
+| Fresh data passes | Control passes | p | Verdict |
+|---|---|---|---|
+| 3/3 | 0/3 | 0.05 | confirmed |
+| 4/4 | 0/4 | 0.014 | confirmed |
+| 2/2 | 0/2 | 0.17 | probable (not enough evidence yet) |
+| 3/3 | 3/3 | 1.0 | **flaky**: the failure is model randomness, not this step's data |
+
+Verdicts: `confirmed` (p ≤ 0.05 against the control), `probable` (most tries flip but the evidence is not significant), `flaky` (the control passes as often), `no effect`, `data unchanged`. Without a control (`--no-control`) the older rule applies: every try flips means confirmed. The control costs as many extra live runs as the tries, and only for steps that flipped. The playground runs 3 + 3.
 
 ### 3.9 Regression tests from recordings
 
@@ -147,7 +160,16 @@ Verdicts: `confirmed` means every try flipped; `probable` means some did; `no ef
 
 It fails when behaviour changes, for example when a prompt or tool docstring is edited (the replay diverges at a named step), or when a fixed bug comes back (the verdict flips). The repo ships two such tests built from real Bedrock (Nova) runs: the bug reproduced, and the fix that keeps it fixed.
 
-### 3.10 Cloud design
+### 3.10 Preference pairs from fixes
+
+A fork that turns a failing run into a passing one is evidence of a better behaviour, and `atm export-pairs` turns it into training data. The subtle part is what counts as a *pair*: DPO-style training needs the **same situation** with a preferred and a non-preferred decision.
+
+- **Prompt forks qualify.** The fork and the original saw the same data. `export-pairs` walks the shared model steps from the fork point and finds the first one where the same situation led to a different decision. "Same situation" means every user and tool message and every earlier tool call match, ignoring toolUseIds and the model's own wording, which differ on every live run. The context uses the **original** system prompt, so the pair teaches the model to behave as if the rule were present (context distillation). Chosen is the fork's decision; rejected is the original's.
+- **Data forks are skipped, with the reason.** The model saw different data, so its better answer is a better outcome, not a better decision.
+
+On our real Nova recordings this yields one pair: at step 6, with the same stale status, the original answered "you will make your connection comfortably" and the prompt fork said it could not confirm and searched for the next train. Output formats: generic (prompt, chosen, rejected) and Amazon Nova's DPO format (`bedrock-conversation-2024`, last turn with `preferred` and `non-preferred` candidates; tool calls written as text).
+
+### 3.11 Cloud design
 
 - **Presigned uploads.** The API Lambda never handles payload bytes. It checks the key, returns presigned PUT URLs for the missing blobs and the bundle, and the CLI uploads straight to S3. This avoids the API Gateway body limit and Lambda payload costs.
 - **The S3 event triggers the indexer.** Indexing is idempotent: put the run item, then batch-write the step items. A re-push or a duplicate event changes nothing. Malformed bundles are logged and skipped, so S3's async retries cannot loop forever.
@@ -159,22 +181,22 @@ It fails when behaviour changes, for example when a prompt or tool docstring is 
 - **Keys.** `atm cloud keygen` creates a random key on the developer's machine. Only its SHA-256 is a stack parameter, and requests are compared in constant time. Reads of public projects (`demo`, `playground`) need no key, which is why the dashboard can ship without one.
 - **Response cap.** Run detail responses over about 5.5 MB return 413 with a hint, instead of failing at the Lambda limit.
 
-### 3.11 The public playground
+### 3.12 The public playground
 
 Judges and visitors can run the agent from the browser. Because these routes are public and call a paid model, the design is defensive:
 
 - **Only the built-in Fog Mode agent ever runs.** Visitors send a question, a run id, a step number and a tool result or system prompt. They never send code.
 - **Inputs are size-limited**: a question of 5 to 400 characters, an edit of at most 4,000 characters, and run ids checked by regex. Visitors can fork only runs in public projects.
-- **Quotas in DynamoDB**, using atomic conditional `ADD` counters:
+- **Quotas in DynamoDB**, using atomic conditional `ADD` counters, charged only after a request passes validation (a refused request costs nothing):
   - a per-visitor daily limit, keyed on a hash of the source IP with the date as salt (the raw IP is never stored);
   - a global daily limit;
-  - a bisect costs 3 units, and a replay costs nothing because it makes no model calls.
+  - a bisect costs 6 units (3 tries plus 3 control reruns), and a replay costs nothing because it makes no model calls.
 - **API Gateway throttles** each playground route on top of the quotas.
 - **Bisect runs asynchronously.** The route returns 202, and the Lambda invokes itself with `InvocationType=Event`, because a bisect takes longer than the 30-second HTTP API limit. The dashboard polls `meta.bisectStatus`.
 - **Strands is in a Lambda layer** used only by the runner, so the read-only API and the indexer stay small and start fast.
 - **Playground results go to their own public `playground` project**, so the curated `demo` story stays clean.
 
-### 3.12 Dashboard
+### 3.13 Dashboard
 
 React, Vite and TypeScript, using **Cloudscape**, the AWS design system: it looks like an AWS console, and it handles accessibility and dark mode. It uses hash routing, because Amplify static hosting has no rewrite rules. Library code is a separate chunk, so it stays cached between deploys. The dashboard has no key and no state on a server; "your runs" is a per-browser convenience in `localStorage`.
 

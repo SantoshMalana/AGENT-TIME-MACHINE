@@ -15,7 +15,9 @@ It records every step an agent takes, so you can **replay** a failure exactly, *
 * **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
 * **Design notes and threat model:** [docs/DESIGN.md](docs/DESIGN.md)
 
-*Built during WeMakeDevs Winter Hacks (Dec 17–20, 2026).*
+*Built during WeMakeDevs Winter Hacks (Dec 17–20, 2026). Both demo agents are the organisers' own project ideas:
+**#1 Fog Mode** ("deciding when to send an alert when train updates are patchy") and **#5 Blanket Run** ("when two
+volunteers claim the same bundle"). Agent Time Machine is the tool that debugs them.*
 
 ## Try it in 2 minutes
 
@@ -24,7 +26,8 @@ and ask the Fog Mode agent a question. It runs for real on AWS Lambda and Amazon
 
 1. **Replay exactly**: the diff shows the replay is identical, with 0 model calls.
 2. **Fork here** on step 2: click *Use the real status*, and the checks turn from FAIL to PASS.
-3. **Find root cause**: Agent Time Machine re-fetches each tool step on its own and names step 2.
+3. **Find root cause**: Agent Time Machine re-fetches each tool step on its own, compares it with a control group
+   that reruns the same data, and names step 2 (*3/3 vs 0/3, p = 0.05*).
 
 **On your machine, no AWS account needed.** The whole story runs offline in about 10 seconds:
 
@@ -83,16 +86,17 @@ monitoring, evals) **show** you what an agent did. Very few let you **re-run** i
 
 * **Not reproducible:** temperature 0 is not deterministic, and tools and websites change.
 * **Not safe to re-run:** refunds, emails and file deletes would happen again.
-* **Root cause is unsolved:** on the [Who&When benchmark](https://arxiv.org/abs/2505.00212), the best automatic
-  method finds the step that caused a failure only about 14% of the time. Agent Time Machine finds it by
-  *experiment*: fork the step, re-run, and see if the check flips from FAIL to PASS.
+* **Root cause is unsolved:** on the [Who&When benchmark](https://arxiv.org/abs/2505.00212) (ICML 2025), the best
+  automatic method names the failing agent 53.5% of the time but the failing **step** only **14.2%** of the time.
+  Agent Time Machine finds the step by *experiment*: change only that step, re-run, compare with a control group, and
+  see if the check flips from FAIL to PASS.
 
 ## How it works
 
 ```mermaid
 flowchart LR
   subgraph Laptop["Developer laptop"]
-    CLI["atm CLI<br/>record · replay · fork · diff · check<br/>bisect · export-test · push"]
+    CLI["atm CLI<br/>record · replay · fork · diff · check<br/>bisect · export-test · export-pairs · push"]
     AG["Your Strands agent<br/>+ TimeMachine middleware"]
     ST[(".atm/ run store<br/>runs + content blobs")]
     CLI -->|sets mode, runs it| AG
@@ -106,8 +110,10 @@ flowchart LR
     DDB[("DynamoDB<br/>runs + steps")]
     AMP["Amplify<br/>dashboard"]
     RUN["playground runner Lambda<br/>(Strands layer)"]
+    SNS["Amazon SNS<br/>real alerts"]
   end
   AG <-->|model calls| BR
+  AG -->|side effects, record only| SNS
   CLI -->|push: presigned URLs| API
   ST -->|direct upload| S3
   S3 -->|S3 event| IDX --> DDB
@@ -140,19 +146,32 @@ Tools not listed as read-only are treated as **side effects**: never re-run duri
   result or a new system prompt), and the rest runs live against Bedrock.
 * **Diff by decision.** Steps are aligned like `git diff` (`difflib`) on what each model call *decided* (which tool,
   or answer), then compared by payload. The first divergence is highlighted.
-* **Automatic root cause (`atm bisect`).** For a failing run, change one tool result at a time, re-run the agent live
-  and re-check. The earliest step whose change turns FAIL into PASS is the root cause, marked *confirmed* when every
-  try flips (`--repeats 3`).
+* **Automatic root cause (`atm bisect`), with a control group.** For a failing run, change one tool result at a
+  time, re-run the agent live and re-check. A pass on its own proves little, because live model calls vary: maybe a
+  plain rerun would have passed too. So every step that flips is also rerun the same number of times with its
+  **original** data (a placebo), and the two groups are compared with **Fisher's exact test**. A step is *confirmed*
+  only when the change beats the control (3/3 vs 0/3 gives p = 0.05; `--repeats 4` gives p = 0.014). If the same
+  data passes just as often, the failure is reported as **flaky**: model randomness, not one step's data.
   * `--strategy refresh` (default) re-fetches that one tool live with the same arguments: *what if it had returned
-    today's data?* Steps whose fresh data is identical are skipped before any model call. For Fog Mode, once the feed
-    recovers (`FOG_FEED=recovered`), only step 2's data changes, and it alone flips the verdict.
-  * `--strategy remove` replaces the result with "data unavailable". We found on real Nova that the agent turns
-    cautious whenever *any* data is missing, so every step "flips". Bisect therefore only names a cause when the
-    effect is **specific** to one step, and otherwise reports *inconclusive* instead of guessing.
+    today's data?* In causal terms this is a **surgical intervention**: it changes only that value, to its true value.
+    Steps whose fresh data is identical are skipped before any model call.
+  * `--strategy remove` replaces the result with "data unavailable". That is a **fat-handed intervention**: it also
+    tells the model that data is missing, and on real Nova the agent turned cautious at *every* step, so every step
+    "flipped". Bisect therefore names a cause only when the effect is **specific** to one step, and otherwise reports
+    *inconclusive* instead of guessing.
 * **Regression tests from recordings (`atm export-test`).** Turn a run, usually the fork that fixed the bug, into
   a pytest file plus a small fixture. In CI it replays against today's code with **no model calls and no
   credentials** and re-runs the checks. It fails if behaviour changes (*"diverged at step N"*) or the bug comes back.
   [`tests/regression/`](tests/regression) holds two such tests made from **real Bedrock (Nova) runs**.
+* **Real side effects, provably not repeated.** With `ATM_ALERT_TOPIC_ARN` set to the stack's **Amazon SNS** topic,
+  Fog Mode's SMS alert and Blanket Run's truck dispatch really publish (subscribe your email to watch). `atm demo`
+  counts them: the recording sends 1, three replays send 0, the fork sends 0. The public playground never gets the
+  topic, so visitors cannot message anyone.
+* **Every fix becomes training data (`atm export-pairs`).** A prompt fork that turns a failing run into a passing one
+  holds a verified preference: the same situation, a bad decision (the original) and a good one (the fork). Export
+  them as JSONL, generic or in Amazon Nova's DPO format (`bedrock-conversation-2024` with preferred and
+  non-preferred candidates) for fine-tuning on SageMaker AI. Data forks are skipped on purpose: the model saw
+  different data, so a better answer there is a better outcome, not a better decision.
 * **Real checks, not AI judges.** `examples/fog_mode/checks.py` recomputes the facts from the recorded tool
   results: is the status fresh? Does arrival plus the platform walk beat the departure? Did every train number come
   from a tool?
@@ -172,7 +191,7 @@ fingerprint (code hash, lockfile hash, Python and Strands versions) for that rea
 
 ```bash
 pip install -e ".[dev]"
-pytest                                             # 83 tests, offline, no AWS needed
+pytest                                             # 99 tests, offline, no AWS needed
 atm demo                                           # the whole story offline; --live uses Bedrock
 
 atm record -- python examples/fog_mode/bot.py      # needs AWS credentials with Bedrock (Nova) access
@@ -181,8 +200,9 @@ atm fork <run> --at 2 --tool-result examples/fog_mode/fixes/real_status_12056.js
 atm fork <run> --at 6 --system-prompt examples/fog_mode/fixes/stale_data_rule.txt
 atm diff <run-a> <run-b>
 atm check <run> [<run> ...] --checks examples/fog_mode/checks.py
-FOG_FEED=recovered atm bisect <run> --checks examples/fog_mode/checks.py --repeats 3 --all   # root cause
+FOG_FEED=recovered atm bisect <run> --checks examples/fog_mode/checks.py --all   # root cause, with a control group
 atm export-test <fork> --checks examples/fog_mode/checks.py --agent atm.demo.fog:build_agent  # CI test
+atm export-pairs --format nova --out pairs.jsonl   # forks that fixed a failure -> DPO preference pairs
 atm stats                                          # tokens and storage saved
 ```
 
@@ -195,6 +215,10 @@ sam build -t infra/template.yaml && sam deploy --guided   # ApiKeyHash = the has
 atm cloud login --api <ApiUrl> --key <key> --project demo
 atm push --all
 ./dashboard/deploy.sh                              # or .\dashboard\deploy.ps1 on Windows
+
+# optional: make the demo agents' alerts real (Amazon SNS)
+aws sns subscribe --topic-arn <AlertTopicArn> --protocol email --notification-endpoint <your email>
+export ATM_ALERT_TOPIC_ARN=<AlertTopicArn>        # PowerShell: $env:ATM_ALERT_TOPIC_ARN="<AlertTopicArn>"
 ```
 
 The `demo` and `playground` projects are public and read-only, so the dashboard ships no key. Every write needs
@@ -204,7 +228,7 @@ Windows-only packages when run on Windows).
 
 The playground is guarded because it calls a paid model: it only runs the built-in demo agent, limits input sizes,
 and enforces a per-visitor and a daily quota in DynamoDB, with API Gateway throttling on top. See
-[docs/DESIGN.md](docs/DESIGN.md#311-the-public-playground).
+[docs/DESIGN.md](docs/DESIGN.md#312-the-public-playground).
 
 ## AWS services used
 
@@ -212,6 +236,7 @@ and enforces a per-visitor and a daily quota in DynamoDB, with API Gateway throt
 | --- | --- |
 | **Strands Agents** (AWS open source) | The agent framework; its middleware powers record, replay and fork |
 | **Amazon Bedrock** (Nova 2 Lite) | The demo agent's model |
+| **Amazon SNS** | Real alerts from the demo agents (SMS-style alert, truck dispatch), to prove replays and forks never repeat a side effect |
 | **AWS Lambda** ×3 | `api`: presigned push, runs, run detail, diff. `indexer`: S3 event to DynamoDB (idempotent). `play-runner`: runs the agent for the playground, with an async self-invoke for bisect and Strands in a Lambda layer |
 | **API Gateway** (HTTP API) | Public read API, authenticated push and the playground routes, throttled per route |
 | **Amazon S3** | Private, encrypted store of run bundles and content-addressed payloads |
@@ -220,17 +245,30 @@ and enforces a per-visitor and a daily quota in DynamoDB, with API Gateway throt
 | **Cloudscape** (AWS open source) | The dashboard's design system, the same one the AWS Console uses |
 | **AWS SAM** | Infrastructure as code (`infra/template.yaml`) |
 
+## Related work, and what is different here
+
+Parts of this exist. As far as we know, no single tool combines all of them.
+
+| Tool or paper | What it does | What Agent Time Machine adds |
+| --- | --- | --- |
+| [LangGraph time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) | Resume or fork a graph from a saved checkpoint; replayed nodes **re-execute** live | Exact replay with zero model calls and a hard stop on divergence; side effects simulated |
+| [Laminar debugger](https://laminar.sh/docs/debugger/introduction) | Rerun against a recorded trace with earlier LLM calls served from cache; a coding agent can drive the loop | Deterministic checks, side-effect classes, automatic root cause with a control group, Strands and Bedrock built in |
+| Trace viewers (Langfuse, LangSmith, Arize) | Show traces; re-run a single model call in a playground | Re-run the whole agent from any step |
+| [Chronicle](https://arxiv.org/abs/2609.20625) (2026) | Cut-point replay: serve some recorded boundaries, run the rest live, as regression tests in CI | The same idea powers `atm export-test`; we add forks, diffs and bisect |
+| [ReplayRCA](https://arxiv.org/abs/2610.41025) (2026) | Benchmark that scores failure diagnoses by intervention, against a placebo replay | Our bisect uses the same placebo idea, as a developer tool rather than a benchmark |
+| [AgenTracer](https://arxiv.org/abs/2509.03312) (ICLR 2026) | Counterfactual replay and fault injection to label failures, then a trained model that predicts the failing step | We run the experiment on your own failure instead of predicting it |
+
 ## Project layout
 
 ```
 src/atm/            core: timemachine.py (middleware), hashing, store, diff, checks, scrub, bisect, metrics,
-                    session (in-process runs), testing (export-test), cli, cloud
-src/atm/demo/       the Fog Mode agent, its checks, and an offline policy model for `atm demo` and CI
+                    session (in-process runs), testing (export-test), pairs (export-pairs), cli, cloud
+src/atm/demo/       Fog Mode and Blanket Run agents, their checks, offline policy models, SNS notifications
 src/atm/aws/        Lambda handlers: api.py, indexer.py, runner.py (playground)
 infra/              SAM stack and the Strands layer requirements
 dashboard/          React + Vite + TypeScript + Cloudscape dashboard and playground
-examples/fog_mode/  the demo agent script, its fixes and its checks
-tests/              83 tests: scripted and offline models, real CLI subprocesses, mocked AWS (moto)
+examples/           fog_mode/ and blanket_run/: agent scripts, their fixes and their checks
+tests/              99 tests: scripted and offline models, real CLI subprocesses, mocked AWS (moto)
 tests/regression/   regression tests exported from real Bedrock runs (replay with no credentials)
 docs/DESIGN.md      decisions, the bisect lesson, threat model
 ```
@@ -240,8 +278,11 @@ docs/DESIGN.md      decisions, the bisect lesson, threat model
 * Strands (Python) agents only for now. Next: an OpenAI/LangGraph adapter and an HTTP-level recorder.
 * Replay covers model and tool calls, not files or browser state. Next: link each step to a file snapshot.
 * Tools must run one at a time, and streaming output is recorded only as the final message.
-* Bisect re-fetches or removes tool results; next it will also try prompt and model changes per step, and run
-  trials in parallel.
+* Bisect re-fetches or removes tool results and needs a few live reruns per suspect step (3 + 3 controls by default).
+  Next: sequential testing to stop early, joint causes (delta debugging), and bisecting across prompt and model
+  versions.
+* The `nova` pair format writes tool calls as text; check it against the current Nova DPO documentation before
+  training, and expect to need on the order of a thousand pairs.
 * The cloud has one API key per stack. Next: per-user sign-in with Amazon Cognito and signed bundles.
 
 ## AI tools used
