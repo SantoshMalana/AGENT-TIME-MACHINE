@@ -148,6 +148,25 @@ def test_auth_rules(aws, monkeypatch, store):
     assert http("GET", "/v1/nope")[0] == 404
 
 
+def test_paging_with_cursor_returns_every_run_once(aws, monkeypatch, store):
+    source, _, _ = run_bot(store, "record")
+    replay1, _, _ = run_bot(store, "replay", source=source["runId"], script=[])
+    replay2, _, _ = run_bot(store, "replay", source=source["runId"], script=[])
+    for r in (source, replay1, replay2):
+        push_via_lambdas(monkeypatch, store, r)
+
+    status, page1 = http("GET", "/v1/projects/demo/runs", query={"limit": "2"})
+    assert status == 200 and len(page1["items"]) == 2 and page1["nextCursor"]
+    status, page2 = http("GET", "/v1/projects/demo/runs", query={"limit": "2", "cursor": page1["nextCursor"]})
+    assert status == 200 and len(page2["items"]) == 1 and page2["nextCursor"] is None
+    seen = [r["runId"] for r in page1["items"] + page2["items"]]
+    assert sorted(seen) == sorted([source["runId"], replay1["runId"], replay2["runId"]])
+
+    # a cursor from one project cannot be used to read another
+    status, _ = http("GET", "/v1/projects/other/runs", query={"cursor": page1["nextCursor"]}, key=KEY)
+    assert status == 400
+
+
 def test_indexer_skips_a_malformed_bundle(aws):
     from atm.aws import indexer
 
