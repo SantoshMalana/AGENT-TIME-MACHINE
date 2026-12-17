@@ -5,6 +5,7 @@
     atm fork RUN --at N (--tool-result FILE | --system-prompt FILE) [--allow-effects]
     atm diff RUN_A RUN_B
     atm check RUN [RUN ...] --checks checks.py
+    atm bisect RUN --checks checks.py [--repeats 3] [--all]
     atm cloud keygen | atm cloud login --api URL --key KEY
     atm push RUN [RUN ...] | --all
     atm list
@@ -74,10 +75,11 @@ def _resolve_python(cmd: list[str]) -> list[str]:
     return cmd
 
 
-def _run_agent(cmd: list[str], env_extra: dict[str, str], atm_dir: str) -> int:
+def _run_agent(cmd: list[str], env_extra: dict[str, str], atm_dir: str, *, quiet: bool = False) -> int:
     cmd = _resolve_python(cmd)
     env = {**os.environ, **env_extra, "ATM_DIR": os.path.abspath(atm_dir), "ATM_COMMAND": json.dumps(cmd)}
-    return subprocess.run(cmd, env=env).returncode
+    out = subprocess.DEVNULL if quiet else None
+    return subprocess.run(cmd, env=env, stdout=out).returncode
 
 
 def _preview(store: RunStore, step: dict[str, Any], limit: int = 90) -> str:
@@ -290,6 +292,95 @@ def cmd_check(args: argparse.Namespace, _: list[str]) -> int:
     return 0 if ok else 1
 
 
+def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
+    import tempfile
+
+    from .bisect import NothingToBisect, bisect_run, candidate_steps
+    from .checks import load_checks
+
+    store = _store(args)
+    source = store.load_run(args.run)
+    command = command or source.get("command") or []
+    if not command:
+        console.print("[red]This run has no stored command; pass one after --[/]")
+        return 2
+    if not os.path.isfile(args.checks):
+        console.print(f"[red]Checks file not found:[/] {escape(args.checks)}")
+        return 2
+    try:
+        checks = load_checks(args.checks)
+    except (ImportError, SyntaxError, ValueError) as err:
+        console.print(f"[red]Could not load checks:[/] {escape(str(err))}")
+        return 2
+
+    suspects = candidate_steps(source)
+    console.print(
+        f"[bold]Bisecting[/] {source['runId']}: {len(suspects)} tool result(s) to test, "
+        f"{args.repeats} live tr{'y' if args.repeats == 1 else 'ies'} each"
+        + ("" if args.all else ", stopping at the first step that explains the failure")
+    )
+
+    def fork_runner(step: int, result: dict[str, Any]) -> dict[str, Any]:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
+            json.dump(result, fh)
+            path = fh.name
+        try:
+            run_id = new_run_id()
+            env = {
+                "ATM_MODE": "fork",
+                "ATM_SOURCE_RUN": source["runId"],
+                "ATM_FORK_AT": str(step),
+                "ATM_FORK_TOOL_RESULT": path,
+                "ATM_RUN_ID": run_id,
+            }
+            _run_agent(command, env, args.dir, quiet=True)
+            return store.load_run(run_id)
+        finally:
+            os.remove(path)
+
+    try:
+        report = bisect_run(
+            store,
+            source,
+            checks,
+            fork_runner,
+            checks_name=os.path.basename(args.checks),
+            repeats=args.repeats,
+            stop_at_first=not args.all,
+            on_progress=lambda msg: console.print(f"[dim]  {escape(msg)}[/]"),
+        )
+    except NothingToBisect as err:
+        console.print(f"[green]{escape(str(err))}[/]")
+        return 0
+
+    table = Table(title="Which step's data did the failure depend on?")
+    for col in ("Step", "Tool", "Tries", "Flipped FAIL to PASS", "Verdict", "Fork runs"):
+        table.add_column(col, overflow="fold")
+    style = {"confirmed": "red bold", "probable": "yellow", "no effect": "dim", "not tested": "dim"}
+    for c in report["candidates"]:
+        table.add_row(
+            str(c["step"]),
+            c["tool"],
+            str(len(c["trials"])),
+            f"{c['flips']}/{len(c['trials'])}",
+            f"[{style[c['verdict']]}]{c['verdict']}[/]",
+            ", ".join(t["runId"][-6:] for t in c["trials"]),
+        )
+    console.print(table)
+    root = report["rootCause"]
+    if root:
+        console.print(
+            f"[red bold]Root cause: step {root['step']} ({root['tool']})[/], {root['verdict']} "
+            f"({root['flips']}/{root['tries']} tries). Without that result the agent stops making the mistake."
+        )
+    else:
+        console.print("[yellow]No single tool result explains the failure; the cause is likely in the prompt or the model's reasoning.[/]")
+    if report["untested"]:
+        console.print(f"[dim]Not tested (stopped early): steps {', '.join(map(str, report['untested']))}. Use --all to test them.[/]")
+    console.print("[dim]Run `atm push --all` to show this in the dashboard.[/]")
+    return 0
+
+
 def cmd_diff(args: argparse.Namespace, _: list[str]) -> int:
     store = _store(args)
     a = store.load_run(args.a)
@@ -486,6 +577,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("runs", nargs="+", help="run ids, prefixes/suffixes, or 'last'")
     p.add_argument("--checks", required=True, help="Python file with check_* functions")
     p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser("bisect", help="find the step whose data caused a failure, by experiment")
+    p.add_argument("run", help="a run that fails its checks")
+    p.add_argument("--checks", required=True, help="Python file with check_* functions")
+    p.add_argument("--repeats", type=int, default=1, help="live tries per step (3 gives confirmed/probable)")
+    p.add_argument("--all", action="store_true", help="test every step instead of stopping at the first cause")
+    p.set_defaults(func=cmd_bisect)
 
     p = sub.add_parser("diff", help="compare two runs and show where they split")
     p.add_argument("a")
