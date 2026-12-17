@@ -23,9 +23,42 @@ export function when(iso: string): string {
   });
 }
 
+export function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 export function oneLine(text?: string | null, max = 140): string {
-  const t = cleanText(text).replace(/\*\*/g, "").replace(/\s+/g, " ");
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  return truncate(cleanText(text).replace(/\*\*/g, "").replace(/\s+/g, " "), max);
+}
+
+/** A value as a person would read it. Empty strings are shown explicitly, because they are often the bug. */
+export function readable(value: unknown): string {
+  if (value === null || value === undefined) return "none";
+  if (value === "") return "(empty)";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+/** {"a": 1, "b": ""} -> "a: 1 · b: (empty)" */
+export function summarize(value: unknown, max = 160): string {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const text = Object.entries(value as Record<string, unknown>)
+      .map(([k, v]) => `${k}: ${readable(v)}`)
+      .join(" · ");
+    return truncate(text, max);
+  }
+  return truncate(readable(value), max);
+}
+
+/** get_train_status(train_number = 12056) */
+export function callText(name: string, input: unknown): string {
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    const args = Object.entries(input as Record<string, unknown>)
+      .map(([k, v]) => `${k} = ${readable(v)}`)
+      .join(", ");
+    return `${name}(${args})`;
+  }
+  return `${name}(${readable(input)})`;
 }
 
 /** Tiny, safe markdown: **bold**, bullet lines and paragraphs. No HTML is ever injected. */
@@ -90,8 +123,14 @@ export function modelMessage(detail: RunDetail, step: Step): { text: string; cal
   return { text, calls };
 }
 
+/** What the model decided at this step, in words. */
 export function decision(step: Step): string {
   const s = step.signature.replace("model→", "");
-  if (s.startsWith("tools[")) return `calls ${s.slice(6, -1).split(",").join(", ")}`;
-  return s === "answer" ? "answers the traveller" : s;
+  if (s.startsWith("tools[")) return `Calls ${s.slice(6, -1).split(",").join(", ")}`;
+  return s === "answer" ? "Final answer" : s;
+}
+
+/** The short title of a step: "Calls get_train_status" or "get_train_status". */
+export function stepTitle(step: Step): string {
+  return step.type === "model" ? decision(step) : step.name ?? "tool";
 }
