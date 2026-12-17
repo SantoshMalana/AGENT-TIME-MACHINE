@@ -197,6 +197,10 @@ def cmd_fork(args: argparse.Namespace, command: list[str]) -> int:
     if args.tool_result and target["type"] != "tool":
         console.print(f"[red]Step {args.at} is a model step; --tool-result needs a tool step[/]")
         return 2
+    for path in (args.tool_result, args.system_prompt, args.checks):
+        if path and not os.path.isfile(path):
+            console.print(f"[red]File not found:[/] {escape(path)}")
+            return 2
 
     env = {
         "ATM_MODE": "fork",
@@ -273,8 +277,16 @@ def _print_checks(store: RunStore, runs: list[dict[str, Any]], checks_path: str)
 
 def cmd_check(args: argparse.Namespace, _: list[str]) -> int:
     store = _store(args)
+    if not os.path.isfile(args.checks):
+        console.print(f"[red]Checks file not found:[/] {escape(args.checks)}")
+        return 2
     runs = [store.load_run(ref) for ref in args.runs]
-    ok = _print_checks(store, runs, args.checks)
+    try:
+        ok = _print_checks(store, runs, args.checks)
+    except (ImportError, SyntaxError, ValueError) as err:
+        console.print(f"[red]Could not load checks from {escape(args.checks)}:[/] {escape(str(err))}")
+        return 2
+    console.print("[dim]Tip: run `atm push` again to show these verdicts in the dashboard.[/]")
     return 0 if ok else 1
 
 
@@ -375,6 +387,9 @@ def cmd_push(args: argparse.Namespace, _: list[str]) -> int:
         except CloudError as err:
             failed += 1
             console.print(f"[red]✗ {run['runId']}: {escape(str(err))}[/]")
+        except OSError as err:
+            failed += 1
+            console.print(f"[red]✗ {run['runId']}: a stored payload is missing locally ({escape(str(err))})[/]")
     console.print(f"Pushed {len(runs) - failed} run(s) to project '{config['project']}' at {config['api']}")
     return 1 if failed else 0
 
@@ -506,8 +521,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args, command)
     except RunNotFound as err:
-        console.print(f"[red]{err}[/]")
+        console.print(f"[red]{escape(str(err))}[/]")
         return 1
+    except KeyboardInterrupt:
+        console.print("[yellow]Interrupted.[/]")
+        return 130
 
 
 if __name__ == "__main__":
