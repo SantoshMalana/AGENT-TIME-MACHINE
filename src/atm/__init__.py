@@ -2,7 +2,17 @@
 
 __version__ = "0.1.0"
 
-from .store import RunStore  # noqa: E402
-from .timemachine import ForkSpec, ReplayDivergence, TimeMachine  # noqa: E402
-
 __all__ = ["ForkSpec", "ReplayDivergence", "RunStore", "TimeMachine", "__version__"]
+
+
+def __getattr__(name: str):
+    # Lazy imports: the AWS Lambdas import atm.diff / atm.aws without needing strands installed.
+    if name in ("TimeMachine", "ForkSpec", "ReplayDivergence"):
+        from . import timemachine
+
+        return getattr(timemachine, name)
+    if name == "RunStore":
+        from .store import RunStore
+
+        return RunStore
+    raise AttributeError(f"module 'atm' has no attribute {name!r}")
