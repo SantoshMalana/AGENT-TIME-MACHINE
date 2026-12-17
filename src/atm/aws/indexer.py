@@ -51,6 +51,8 @@ def run_item(run: dict[str, Any], project_id: str, key: str) -> dict[str, Any]:
         "finalAnswer": (run.get("finalAnswer") or "")[:MAX_ANSWER_CHARS],
         "stepCount": len(run.get("steps", [])),
         "verdict": verdict.get("passed") if verdict else None,
+        "purpose": run.get("purpose"),
+        "rootCauseStep": ((run.get("bisect") or {}).get("rootCause") or {}).get("step"),
         "bundleKey": key,
     }
 
