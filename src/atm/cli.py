@@ -5,6 +5,8 @@
     atm fork RUN --at N (--tool-result FILE | --system-prompt FILE) [--allow-effects]
     atm diff RUN_A RUN_B
     atm check RUN [RUN ...] --checks checks.py
+    atm cloud keygen | atm cloud login --api URL --key KEY
+    atm push RUN [RUN ...] | --all
     atm list
     atm show RUN
 
@@ -330,6 +332,53 @@ def _print_diff(store: RunStore, a: dict[str, Any], b: dict[str, Any]) -> None:
         console.print(f"[green]B:[/] {escape(_clean(b.get('finalAnswer'), 300))}")
 
 
+def cmd_cloud(args: argparse.Namespace, _: list[str]) -> int:
+    from .cloud import generate_key, save_config
+
+    if args.action == "keygen":
+        key, digest = generate_key()
+        console.print("[bold]API key[/] (keep it secret, it is shown once):")
+        console.print(f"  {key}")
+        console.print("[bold]Key hash[/] (give this to the SAM stack as ApiKeyHash):")
+        console.print(f"  {digest}")
+        return 0
+    if not args.api or not args.key:
+        console.print("[red]usage:[/] atm cloud login --api https://... --key atm_... [--project demo]")
+        return 2
+    path = save_config(args.api, args.key, args.project)
+    console.print(f"[green]Saved[/] cloud config to {path} (project '{args.project}')")
+    return 0
+
+
+def cmd_push(args: argparse.Namespace, _: list[str]) -> int:
+    from .cloud import CloudError, load_config, push_run
+
+    store = _store(args)
+    try:
+        config = load_config()
+    except CloudError as err:
+        console.print(f"[red]{err}[/]")
+        return 1
+    runs = store.list_runs() if args.all else [store.load_run(ref) for ref in args.runs]
+    runs = [r for r in runs if r.get("status") != "running"]
+    if not runs:
+        console.print("Nothing to push.")
+        return 0
+    failed = 0
+    for run in sorted(runs, key=lambda r: r.get("createdAt", "")):
+        try:
+            result = push_run(store, run, config)
+            console.print(
+                f"[green]↑[/] {run['runId']}  {run['kind']:<6} "
+                f"{result['uploaded']} new payloads, {result['alreadyStored']} already in S3"
+            )
+        except CloudError as err:
+            failed += 1
+            console.print(f"[red]✗ {run['runId']}: {escape(str(err))}[/]")
+    console.print(f"Pushed {len(runs) - failed} run(s) to project '{config['project']}' at {config['api']}")
+    return 1 if failed else 0
+
+
 def cmd_list(args: argparse.Namespace, _: list[str]) -> int:
     store = _store(args)
     runs = store.list_runs()
@@ -427,6 +476,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("a")
     p.add_argument("b")
     p.set_defaults(func=cmd_diff)
+
+    p = sub.add_parser("cloud", help="set up the AWS backend: keygen, login")
+    p.add_argument("action", choices=["keygen", "login"])
+    p.add_argument("--api", help="API URL from the SAM stack output")
+    p.add_argument("--key", help="API key from `atm cloud keygen`")
+    p.add_argument("--project", default="demo", help="project id (default: demo, the public one)")
+    p.set_defaults(func=cmd_cloud)
+
+    p = sub.add_parser("push", help="upload runs to AWS (S3 + DynamoDB) for the dashboard")
+    p.add_argument("runs", nargs="*", help="run ids, prefixes/suffixes, or 'last'")
+    p.add_argument("--all", action="store_true", help="push every local run")
+    p.set_defaults(func=cmd_push)
 
     p = sub.add_parser("list", help="list recorded runs")
     p.add_argument("--limit", type=int, default=20)
