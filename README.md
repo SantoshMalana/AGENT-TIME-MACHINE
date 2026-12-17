@@ -6,8 +6,8 @@ A time-travel debugger for AI agents built with [Strands Agents](https://strands
 It records every step an agent takes, so you can **replay** a failure exactly, **rewind** to the broken step,
 **change one thing**, **compare** the two runs, and **prove** the fix with plain Python checks.
 
-🔗 **Live dashboard:** https://main.d2oumwbp2wd58q.amplifyapp.com
-🔗 **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
+* 🔗 **Live dashboard:** https://main.d2oumwbp2wd58q.amplifyapp.com
+* 🔗 **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
 
 *Built during WeMakeDevs Winter Hacks (Dec 17–20, 2026).*
 
