@@ -32,6 +32,20 @@ STEP_FIELDS = (
 )
 
 
+def _usage(run: dict[str, Any]) -> dict[str, int]:
+    """Model calls and tokens, split into live (paid) and served from a recording (free)."""
+    from ..metrics import step_tokens
+
+    out = {"modelCallsLive": 0, "modelCallsReplayed": 0, "tokensLive": 0, "tokensReplayed": 0}
+    for step in run.get("steps", []):
+        if step.get("type") != "model":
+            continue
+        kind = "Replayed" if step.get("origin") == "replayed" else "Live"
+        out[f"modelCalls{kind}"] += 1
+        out[f"tokens{kind}"] += step_tokens(step)
+    return out
+
+
 def run_item(run: dict[str, Any], project_id: str, key: str) -> dict[str, Any]:
     verdict = run.get("verdict") or {}
     return {
@@ -54,6 +68,7 @@ def run_item(run: dict[str, Any], project_id: str, key: str) -> dict[str, Any]:
         "purpose": run.get("purpose"),
         "rootCauseStep": ((run.get("bisect") or {}).get("rootCause") or {}).get("step"),
         "bundleKey": key,
+        **_usage(run),
     }
 
 

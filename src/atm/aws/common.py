@@ -25,8 +25,17 @@ def table_name() -> str:
     return os.environ["ATM_TABLE"]
 
 
+PLAYGROUND_PROJECT = "playground"
+
+
 def public_project() -> str:
     return os.environ.get("ATM_PUBLIC_PROJECT", "demo")
+
+
+def public_projects() -> set[str]:
+    """Projects anyone can read: the featured demo and the playground (runs judges create)."""
+    raw = os.environ.get("ATM_PUBLIC_PROJECTS") or f"{public_project()},{PLAYGROUND_PROJECT}"
+    return {p.strip() for p in raw.split(",") if p.strip()}
 
 
 @lru_cache(maxsize=1)

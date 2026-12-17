@@ -69,6 +69,17 @@ def _put_json(url: str, text: str) -> None:
     _request("PUT", url, body=text.encode("utf-8"), headers={"Content-Type": "application/json"})
 
 
+def shareable(run: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the run without machine-local details (absolute paths, user folder names)."""
+    out = {k: v for k, v in run.items() if k != "cwd"}
+    command = run.get("command")
+    if isinstance(command, list) and command:
+        first = os.path.basename(str(command[0]).replace("\\", "/"))
+        interpreter = first.lower().removesuffix(".exe")
+        out["command"] = [("python" if interpreter.startswith("python") else first), *[str(c) for c in command[1:]]]
+    return out
+
+
 def push_run(store: RunStore, run: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
     config = config or load_config()
     digests = sorted(
@@ -82,5 +93,5 @@ def push_run(store: RunStore, run: dict[str, Any], config: dict[str, Any] | None
     )
     for digest, url in plan.get("blobUrls", {}).items():
         _put_json(url, canonical_json(store.get_blob(digest)))
-    _put_json(plan["bundleUrl"], json.dumps({**run, "projectId": config["project"]}, ensure_ascii=False))
+    _put_json(plan["bundleUrl"], json.dumps({**shareable(run), "projectId": config["project"]}, ensure_ascii=False))
     return {"uploaded": len(plan.get("blobUrls", {})), "alreadyStored": plan.get("alreadyStored", 0)}

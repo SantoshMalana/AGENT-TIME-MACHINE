@@ -29,7 +29,7 @@ from .common import (
     bundle_key,
     from_dynamo,
     key_is_valid,
-    public_project,
+    public_projects,
     read_json,
     run_pk,
     s3,
@@ -63,7 +63,7 @@ def _authorized(event: dict[str, Any]) -> bool:
 
 
 def _require_read(event: dict[str, Any], project_id: str) -> None:
-    if project_id != public_project() and not _authorized(event):
+    if project_id not in public_projects() and not _authorized(event):
         raise ApiError(401, "unauthorized", "this project needs an x-atm-key header")
 
 
@@ -171,19 +171,31 @@ def _run_meta(run_id: str) -> dict[str, Any]:
 
 
 def _load_run(event: dict[str, Any], run_id: str) -> dict[str, Any]:
+    return _load_run_and_meta(event, run_id)[0]
+
+
+def _load_run_and_meta(event: dict[str, Any], run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     meta = _run_meta(run_id)
     _require_read(event, meta["projectId"])
-    return read_json(meta["bundleKey"])
+    return read_json(meta["bundleKey"]), meta
 
 
 def get_run(event: dict[str, Any], run_id: str) -> dict[str, Any]:
-    run = _load_run(event, run_id)
+    run, meta = _load_run_and_meta(event, run_id)
     digests = sorted(
         {s[k] for s in run.get("steps", []) for k in ("requestBlob", "responseBlob", "resultBlob") if s.get(k)}
     )
     with ThreadPoolExecutor(max_workers=8) as pool:
         blobs = dict(zip(digests, pool.map(lambda d: read_json(blob_key(d)), digests)))
-    body = {"run": run, "blobs": blobs}
+    body = {
+        "run": run,
+        "blobs": blobs,
+        "meta": {
+            "projectId": meta.get("projectId"),
+            "bisectStatus": meta.get("bisectStatus"),
+            "bisectError": meta.get("bisectError"),
+        },
+    }
     if len(json.dumps(body, default=str)) > MAX_RESPONSE_BYTES:
         raise ApiError(413, "run_too_large", "this run is too large to return in one response; view it with `atm show`")
     return _response(200, body)
