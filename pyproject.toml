@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Santosh Malana" }]
 dependencies = [
-    "strands-agents>=1.69.0",
+    "strands-agents>=1.69.0,<2",
     "rich>=13.0",
 ]
 
