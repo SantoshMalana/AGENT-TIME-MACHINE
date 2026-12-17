@@ -42,7 +42,9 @@ def load_config() -> dict[str, Any]:
 
 def save_config(api: str, key: str, project: str) -> Path:
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps({"api": api.rstrip("/"), "key": key, "project": project}, indent=2), encoding="utf-8")
+    # Pasted keys often carry stray spaces or quotes; strip them so the hash matches.
+    clean = {"api": api.strip().rstrip("/"), "key": key.strip().strip("\"'"), "project": project.strip()}
+    CONFIG_PATH.write_text(json.dumps(clean, indent=2), encoding="utf-8")
     try:
         os.chmod(CONFIG_PATH, 0o600)
     except OSError:
