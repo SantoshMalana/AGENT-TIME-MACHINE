@@ -80,6 +80,55 @@ def shareable(run: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+PUBLIC_API = "https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com"
+
+
+def _api_and_headers(api: str | None) -> tuple[str, dict[str, str]]:
+    try:
+        config = load_config()
+    except CloudError:
+        config = {}
+    base = (api or config.get("api") or PUBLIC_API).rstrip("/")
+    headers = {"x-atm-key": config["key"]} if config.get("key") and base == config.get("api") else {}
+    return base, headers
+
+
+def list_project_runs(project: str, api: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+    import urllib.parse
+
+    base, headers = _api_and_headers(api)
+    items: list[dict[str, Any]] = []
+    cursor = None
+    while len(items) < limit:
+        query = "limit=100" + (f"&cursor={urllib.parse.quote(cursor)}" if cursor else "")
+        page = _request("GET", f"{base}/v1/projects/{urllib.parse.quote(project)}/runs?{query}", headers=headers)
+        items.extend(page.get("items", []))
+        cursor = page.get("nextCursor")
+        if not cursor:
+            break
+    return items[:limit]
+
+
+def pull_run(store: RunStore, run_id: str, api: str | None = None) -> dict[str, Any]:
+    """Download a run and every payload it references into the local store (public runs need no key)."""
+    import urllib.parse
+
+    from .serialize import sha256_json
+
+    base, headers = _api_and_headers(api)
+    detail = _request("GET", f"{base}/v1/runs/{urllib.parse.quote(run_id)}", headers=headers)
+    store.blobs_dir.mkdir(parents=True, exist_ok=True)
+    for digest, blob in (detail.get("blobs") or {}).items():
+        if sha256_json(blob) != digest:
+            raise CloudError(f"payload {digest[:12]} does not match its hash; refusing to store it")
+        path = store.blobs_dir / f"{digest}.json"
+        if not path.exists():
+            path.write_text(canonical_json(blob), encoding="utf-8")
+    run = {k: v for k, v in detail["run"].items() if k != "projectId"}
+    store.save_run(run)
+    return run
+
+
 def push_run(store: RunStore, run: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
     config = config or load_config()
     digests = sorted(

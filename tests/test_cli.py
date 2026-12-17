@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -128,3 +129,13 @@ def test_record_without_attach_explains_the_fix(store, tmp_path):
     script.write_text("print('an agent that forgot TimeMachine.attach')\n", encoding="utf-8")
     r = atm(store, "record", "--", "python", str(script))
     assert r.returncode == 1 and "TimeMachine.attach" in r.stdout
+
+
+def test_check_all_rechecks_every_completed_run(tmp_path):
+    demo_store = tmp_path / ".atm-demo"
+    assert atm(tmp_path / "unused", "demo", "--store", str(demo_store), "--repeats", "1").returncode == 0
+    r = atm(demo_store, "check", "--all", "--agent", "fog-mode", "--checks", CHECKS)
+    assert r.returncode == 1, r.stdout + r.stderr  # the original run fails, as it should
+    assert "Failing rules" in r.stdout and "no false confidence" in r.stdout
+    replays = [json.loads(p.read_text())["verdict"]["passed"] for p in (demo_store / "runs").glob("*.json") if json.loads(p.read_text())["kind"] == "replay"]
+    assert replays and all(v is False for v in replays)  # demo replays carry the same verdict as the original

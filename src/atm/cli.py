@@ -305,7 +305,36 @@ def cmd_check(args: argparse.Namespace, _: list[str]) -> int:
     if not os.path.isfile(args.checks):
         console.print(f"[red]Checks file not found:[/] {escape(args.checks)}")
         return 2
-    runs = [store.load_run(ref) for ref in args.runs]
+    if args.all:
+        runs = [r for r in store.list_runs() if r.get("status") == "completed" and (not args.agent or r.get("agentName") == args.agent)]
+    else:
+        runs = [store.load_run(ref) for ref in args.runs]
+    if not runs:
+        console.print("[yellow]No runs to check.[/]")
+        return 0
+    if len(runs) > 4:  # one row per run instead of one column per run
+        from .checks import load_checks, overall, run_checks, verdict
+
+        try:
+            checks = load_checks(args.checks)
+        except (ImportError, SyntaxError, ValueError) as err:
+            console.print(f"[red]Could not load checks from {escape(args.checks)}:[/] {escape(str(err))}")
+            return 2
+        table = Table(title=f"Checks from {args.checks}")
+        for col in ("Run", "Kind", "Result", "Failing rules"):
+            table.add_column(col, overflow="fold")
+        ok = True
+        for run in runs:
+            results = run_checks(store, run, checks)
+            run["verdict"] = verdict(results)
+            store.save_run(run)
+            result = overall(results)
+            ok = ok and result is not False
+            label = "[green]PASS[/]" if result else ("[dim]N/A[/]" if result is None else "[red]FAIL[/]")
+            table.add_row(run["runId"][-6:], run["kind"], label, escape(", ".join(r.name for r in results if r.passed is False)))
+        console.print(table)
+        console.print("[dim]Tip: run `atm push` again to show these verdicts in the dashboard.[/]")
+        return 0 if ok else 1
     try:
         ok = _print_checks(store, runs, args.checks)
     except (ImportError, SyntaxError, ValueError) as err:
@@ -455,6 +484,7 @@ def _demo_story(name: str) -> dict[str, Any]:
 def cmd_demo(args: argparse.Namespace, _: list[str]) -> int:
     """The whole story in one command. Offline by default: no AWS account, no API key."""
     from .bisect import bisect_run
+    from .checks import run_checks, verdict
     from .session import run_agent
     from .timemachine import ForkSpec
 
@@ -496,7 +526,11 @@ def cmd_demo(args: argparse.Namespace, _: list[str]) -> int:
 
         console.rule("3  Replay the failure exactly, three times")
         before = sent()
-        _print_replays(source, [go(mode="replay", source=source["runId"]) for _ in range(3)])
+        replays = [go(mode="replay", source=source["runId"]) for _ in range(3)]
+        for replay in replays:  # checks cost nothing, so replays carry a verdict too
+            replay["verdict"] = verdict(run_checks(store, replay, checks))
+            store.save_run(replay)
+        _print_replays(source, replays)
         console.print(f"Real side effects sent by the 3 replays: [bold green]{sent() - before}[/]")
 
         console.rule(f"4  {story['fork']}")
@@ -768,6 +802,8 @@ def cmd_push(args: argparse.Namespace, _: list[str]) -> int:
     except CloudError as err:
         console.print(f"[red]{err}[/]")
         return 1
+    if args.project:
+        config = {**config, "project": args.project}
     runs = store.list_runs() if args.all else [store.load_run(ref) for ref in args.runs]
     runs = [r for r in runs if r.get("status") != "running"]
     if not runs:
@@ -789,6 +825,27 @@ def cmd_push(args: argparse.Namespace, _: list[str]) -> int:
             console.print(f"[red]✗ {run['runId']}: a stored payload is missing locally ({escape(str(err))})[/]")
     console.print(f"Pushed {len(runs) - failed} run(s) to project '{config['project']}' at {config['api']}")
     return 1 if failed else 0
+
+
+def cmd_pull(args: argparse.Namespace, _: list[str]) -> int:
+    from .cloud import CloudError, list_project_runs, pull_run
+
+    store = _store(args)
+    try:
+        ids = list(args.runs)
+        if args.project:
+            ids += [r["runId"] for r in list_project_runs(args.project, args.api)]
+        if not ids:
+            console.print("[red]Give run ids, or --project NAME to pull a whole project.[/]")
+            return 2
+        for run_id in dict.fromkeys(ids):
+            run = pull_run(store, run_id, args.api)
+            console.print(f"[green]pulled[/] {run['runId']}  {run['kind']:<6} {len(run.get('steps', []))} steps")
+    except CloudError as err:
+        console.print(f"[red]{escape(str(err))}[/]")
+        return 1
+    console.print(f"[dim]Saved to {escape(str(store.root))}. Replay one offline: atm --dir {escape(str(store.root))} replay <run> -- python <your agent>[/]")
+    return 0
 
 
 def cmd_list(args: argparse.Namespace, _: list[str]) -> int:
@@ -880,14 +937,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_fork)
 
     p = sub.add_parser("check", help="run pass/fail checks (plain Python rules) on one or more runs")
-    p.add_argument("runs", nargs="+", help="run ids, prefixes/suffixes, or 'last'")
+    p.add_argument("runs", nargs="*", help="run ids, prefixes/suffixes, or 'last'")
     p.add_argument("--checks", required=True, help="Python file with check_* functions")
+    p.add_argument("--all", action="store_true", help="check every completed run in the store")
+    p.add_argument("--agent", help="with --all: only runs of this agent (e.g. fog-mode)")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("bisect", help="find the step whose data caused a failure, by experiment")
     p.add_argument("run", help="a run that fails its checks")
     p.add_argument("--checks", required=True, help="Python file with check_* functions")
-    p.add_argument("--repeats", type=int, default=3, help="live tries per step, and as many control reruns (default 3: p = 0.05 at best)")
+    p.add_argument("--repeats", type=int, default=4, help="live tries per step, and as many control reruns (default 4: p = 0.014 at best)")
     p.add_argument("--no-control", action="store_true", help="skip the control group (same data rerun); cheaper, weaker evidence")
     p.add_argument(
         "--strategy",
@@ -906,7 +965,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("demo", help="run the whole Fog Mode story in one command (offline, no AWS needed)")
     p.add_argument("--live", action="store_true", help="use Amazon Bedrock instead of the built-in offline model")
     p.add_argument("--store", default=".atm-demo", help="where the demo's runs go (default .atm-demo)")
-    p.add_argument("--repeats", type=int, default=3, help="bisect tries per step (default 3)")
+    p.add_argument("--repeats", type=int, default=4, help="bisect tries per step, plus as many control reruns (default 4)")
     p.add_argument("--story", choices=["fog", "blanket"], default="fog", help="fog (default): stale train data; blanket: a stale cache that sends a truck twice")
     p.set_defaults(func=cmd_demo)
 
@@ -938,7 +997,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("push", help="upload runs to AWS (S3 + DynamoDB) for the dashboard")
     p.add_argument("runs", nargs="*", help="run ids, prefixes/suffixes, or 'last'")
     p.add_argument("--all", action="store_true", help="push every local run")
+    p.add_argument("--project", help="push to this project instead of the one from `atm cloud login`")
     p.set_defaults(func=cmd_push)
+
+    p = sub.add_parser("pull", help="download public runs (or your project's) into the local store")
+    p.add_argument("runs", nargs="*", help="run ids to download")
+    p.add_argument("--project", help="download every run of this project (e.g. demo or playground)")
+    p.add_argument("--api", help="API URL (default: your `atm cloud login`, else the public demo API)")
+    p.set_defaults(func=cmd_pull)
 
     p = sub.add_parser("list", help="list recorded runs")
     p.add_argument("--limit", type=int, default=20)

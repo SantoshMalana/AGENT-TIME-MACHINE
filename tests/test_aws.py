@@ -185,3 +185,28 @@ def test_bad_query_parameters_return_400_not_500(aws):
     assert status == 400
     status, body = http("POST", "/v1/runs", key=KEY, body={"projectId": "demo", "runId": "run_20261217-101530_a1b2c3", "blobs": ["nothex"]})
     assert status == 400 and body["error"]["code"] == "bad_blobs"
+
+
+def test_pull_downloads_a_public_run_that_then_replays_offline(aws, monkeypatch, tmp_path):
+    from atm import cloud
+
+    store = RunStore(tmp_path / "laptop")
+    run, _, _ = run_bot(store, "record")
+    push_via_lambdas(monkeypatch, store, run, project="demo")
+
+    def fake_request(method, url, *, body=None, headers=None):
+        parsed = urllib.parse.urlparse(url)
+        query = dict(urllib.parse.parse_qsl(parsed.query)) or None
+        status, payload = http(method, parsed.path, key=(headers or {}).get("x-atm-key"), query=query)
+        assert status == 200, payload
+        return payload
+
+    monkeypatch.setattr(cloud, "_request", fake_request)
+    monkeypatch.setattr(cloud, "CONFIG_PATH", tmp_path / "no-config.json")  # a stranger: no key
+    other = RunStore(tmp_path / "someone-else")
+    ids = [r["runId"] for r in cloud.list_project_runs("demo", api="https://api.example")]
+    assert run["runId"] in ids
+    pulled = cloud.pull_run(other, run["runId"], api="https://api.example")
+    assert pulled["runId"] == run["runId"] and "projectId" not in pulled
+    replay, model, _ = run_bot(other, "replay", source=run["runId"])
+    assert replay["status"] == "completed" and model.calls == 0
