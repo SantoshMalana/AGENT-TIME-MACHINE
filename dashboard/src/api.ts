@@ -45,6 +45,26 @@ export interface Run {
   verdict?: { passed: boolean; checks: CheckResult[] } | null;
   scrubbed?: Record<string, number>;
   divergence?: { step: number; reason: string } | null;
+  purpose?: string | null;
+  bisect?: BisectReport | null;
+}
+
+export interface BisectCandidate {
+  step: number;
+  tool: string;
+  trials: { runId: string; passed: boolean }[];
+  flips: number;
+  verdict: "confirmed" | "probable" | "no effect" | "not tested";
+}
+
+export interface BisectReport {
+  createdAt: string;
+  method: string;
+  checks: string;
+  repeats: number;
+  candidates: BisectCandidate[];
+  untested: number[];
+  rootCause: { step: number; tool: string; verdict: string; flips: number; tries: number } | null;
 }
 
 export interface RunSummary {
@@ -59,6 +79,7 @@ export interface RunSummary {
   finalAnswer?: string;
   stepCount: number;
   verdict: boolean | null;
+  purpose?: string | null;
 }
 
 export interface RunDetail {

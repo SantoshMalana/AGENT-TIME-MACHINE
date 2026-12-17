@@ -43,9 +43,16 @@ export function ErrorBox({ message }: { message: string }) {
   );
 }
 
-export function KindBadge({ run }: { run: Pick<RunSummary, "kind" | "forkStep"> }) {
+export function KindBadge({ run }: { run: Pick<RunSummary, "kind" | "forkStep" | "purpose"> }) {
   const color: BadgeProps["color"] = run.kind === "fork" ? "severity-medium" : run.kind === "replay" ? "blue" : "grey";
-  const label = run.kind === "fork" && run.forkStep ? `Fork at step ${run.forkStep}` : run.kind === "record" ? "Original" : "Replay";
+  const label =
+    run.kind === "fork" && run.forkStep
+      ? run.purpose === "bisect"
+        ? `Bisect trial at step ${run.forkStep}`
+        : `Fork at step ${run.forkStep}`
+      : run.kind === "record"
+        ? "Original"
+        : "Replay";
   return <Badge color={color}>{label}</Badge>;
 }
 
