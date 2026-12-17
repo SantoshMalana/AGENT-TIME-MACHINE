@@ -71,9 +71,10 @@ Root cause found, two fixes tried, a second bug caught, final fix proven, all fr
 
 On the coldest night of the year, *Blanket Run* dispatches trucks of blankets to Delhi's night shelters. The
 dispatch-log service times out and the adapter quietly serves the noon cache, so the agent sends Kashmere Gate a
-**second truck** and Nizamuddin shelter gets nothing. Debugging it by re-running the agent would send real trucks
-again. With Agent Time Machine, replays send **0 trucks**, forks **simulate** every dispatch, the fork with the real
-log passes, and bisect names the dispatch log (step 4) as the root cause.
+**second truck**. On real Nova it went further: it dispatched 150 blankets from a warehouse that had 100. Debugging
+it by re-running the agent would send real trucks again. In our live run with Amazon SNS, the recording sent
+**3 real "TRUCK DISPATCHED" emails**; three replays sent **0**, the fork with the real log sent **0** (simulated) and
+passed, and bisect confirmed the dispatch log (step 4) as the root cause: 3/3 vs 0/3 with the same data, p = 0.05.
 
 ```bash
 atm demo --story blanket

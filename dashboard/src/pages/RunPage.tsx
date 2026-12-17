@@ -15,6 +15,8 @@ import { ErrorBox, KindBadge, Loading, RunLink, StepSection, Verdict, runVerdict
 import { Markdown, shortId, when } from "../format";
 import { ForkHereButton, ForkModal, PlayPanel, canPlay } from "../playground";
 
+// In the public playground the demo agents' side effects are only printed; recorded elsewhere,
+// they may have been real (Amazon SNS), so the note is shown for playground runs only.
 const DEMO_AGENTS = new Set(["fog-mode", "blanket-run"]);
 
 function tokens(steps: Step[], replayed: boolean): number {
@@ -321,7 +323,7 @@ export function RunPage({ runId }: { runId: string }) {
                     ? "This result was changed by the fork"
                     : step.origin === "simulated"
                       ? "Side effect not executed during the fork"
-                      : step.effectClass === "effect" && DEMO_AGENTS.has(run.agentName ?? "")
+                      : step.effectClass === "effect" && DEMO_AGENTS.has(run.agentName ?? "") && detail.meta?.projectId === "playground"
                         ? "Demo tool: the message is printed to a log, never really sent"
                         : null;
               return (
