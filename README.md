@@ -1,4 +1,4 @@
-# ⏪ Agent Time Machine
+# Agent Time Machine
 
 **Monitoring tells you something went wrong. Agent Time Machine lets you go back, fix it, and prove it.**
 
@@ -6,8 +6,8 @@ A time-travel debugger for AI agents built with [Strands Agents](https://strands
 It records every step an agent takes, so you can **replay** a failure exactly, **rewind** to the broken step,
 **change one thing**, **compare** the two runs, and **prove** the fix with plain Python checks.
 
-* 🔗 **Live dashboard:** https://main.d2oumwbp2wd58q.amplifyapp.com
-* 🔗 **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
+* **Live dashboard:** https://main.d2oumwbp2wd58q.amplifyapp.com
+* **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
 
 *Built during WeMakeDevs Winter Hacks (Dec 17–20, 2026).*
 
@@ -149,6 +149,7 @@ only stores its hash.
 | **Amazon S3** | Private, encrypted store of run bundles and content-addressed payloads |
 | **Amazon DynamoDB** | Single-table index: runs per project and steps per run, plus a GSI for run lookup |
 | **AWS Amplify Hosting** | The dashboard |
+| **Cloudscape** (AWS open source) | The dashboard's design system, the same one the AWS Console uses |
 | **AWS SAM** | Infrastructure as code (`infra/template.yaml`) |
 
 ## Project layout
