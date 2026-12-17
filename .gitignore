@@ -5,8 +5,9 @@
 .aws/
 credentials
 
-# Agent Time Machine local run store
+# Agent Time Machine local run stores
 .atm/
+.atm-demo/
 
 # Python
 __pycache__/
