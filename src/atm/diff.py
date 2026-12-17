@@ -99,6 +99,8 @@ def _note_for_change(a: dict[str, Any], b: dict[str, Any]) -> str:
         if origin == "simulated":
             return "side effect simulated in the fork"
         return "same call, different result"
+    if a.get("signature") == "model→answer":
+        return "different final answer"
     return "same decision, different wording"
 
 

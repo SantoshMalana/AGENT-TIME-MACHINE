@@ -102,3 +102,12 @@ def test_fork_rejects_tool_result_on_a_model_step(store):
     source, _, _ = run_bot(store, "record")
     with pytest.raises(ValueError, match="needs a tool step"):
         TimeMachine(store, mode="fork", source_run=source["runId"], fork=ForkSpec(at=1, tool_result={"x": 1}))
+
+
+def test_diff_names_a_changed_final_answer():
+    from atm.diff import _note_for_change
+
+    a = {"type": "model", "signature": "model→answer"}
+    assert _note_for_change(a, dict(a)) == "different final answer"
+    b = {"type": "model", "signature": "model→tools[get_train_status]"}
+    assert _note_for_change(b, dict(b)) == "same decision, different wording"
