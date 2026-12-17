@@ -1,0 +1,16 @@
+{
+  "name": "Agent Time Machine",
+  "image": "mcr.microsoft.com/devcontainers/python:3.13",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" }
+  },
+  "postCreateCommand": "pip install -e '.[dev]' && (cd dashboard && npm ci)",
+  "postAttachCommand": "echo 'Ready. Try:  atm demo   (the whole story, offline, about 10 seconds)'",
+  "forwardPorts": [5173],
+  "portsAttributes": { "5173": { "label": "Dashboard (npm run dev)" } },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python"]
+    }
+  }
+}
