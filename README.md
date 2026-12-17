@@ -1,5 +1,9 @@
 # Agent Time Machine
 
+[![CI](https://github.com/SantoshMalana/AGENT-TIME-MACHINE/actions/workflows/ci.yml/badge.svg)](https://github.com/SantoshMalana/AGENT-TIME-MACHINE/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/SantoshMalana/AGENT-TIME-MACHINE)
+
 **Monitoring tells you something went wrong. Agent Time Machine lets you go back, fix it, and prove it.**
 
 A time-travel debugger for AI agents built with [Strands Agents](https://strandsagents.com) on Amazon Bedrock.
@@ -7,9 +11,32 @@ It records every step an agent takes, so you can **replay** a failure exactly, *
 **change one thing**, **compare** the two runs, and **prove** the fix with plain Python checks.
 
 * **Live dashboard:** https://main.d2oumwbp2wd58q.amplifyapp.com
+* **Try it yourself (runs the real agent on AWS):** https://main.d2oumwbp2wd58q.amplifyapp.com/#/playground
 * **Public API:** https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com/v1/projects/demo/runs
+* **Design notes and threat model:** [docs/DESIGN.md](docs/DESIGN.md)
 
 *Built during WeMakeDevs Winter Hacks (Dec 17–20, 2026).*
+
+## Try it in 2 minutes
+
+**In the browser, nothing to install.** Open the [playground](https://main.d2oumwbp2wd58q.amplifyapp.com/#/playground)
+and ask the Fog Mode agent a question. It runs for real on AWS Lambda and Amazon Bedrock. Then, on the run page:
+
+1. **Replay exactly**: the diff shows the replay is identical, with 0 model calls.
+2. **Fork here** on step 2: click *Use the real status*, and the checks turn from FAIL to PASS.
+3. **Find root cause**: Agent Time Machine re-fetches each tool step on its own and names step 2.
+
+**On your machine, no AWS account needed.** The whole story runs offline in about 10 seconds:
+
+```bash
+pip install "git+https://github.com/SantoshMalana/AGENT-TIME-MACHINE"
+atm demo
+```
+
+`atm demo` uses a built-in offline model that makes the same mistake as the real one. Add `--live` to run it on
+Amazon Bedrock instead. Or open the repo in **GitHub Codespaces** (badge above), where everything is installed for you.
+
+**Share what you find.** Every run and comparison has its own link: `.../#/run/<runId>` and `.../#/diff/<a>/<b>`.
 
 ---
 
@@ -37,6 +64,18 @@ another SMS. With Agent Time Machine:
 
 Root cause found, two fixes tried, a second bug caught, final fix proven, all from real data with no AI judge.
 
+### A second story: Blanket Run (side effects)
+
+On the coldest night of the year, *Blanket Run* dispatches trucks of blankets to Delhi's night shelters. The
+dispatch-log service times out and the adapter quietly serves the noon cache, so the agent sends Kashmere Gate a
+**second truck** and Nizamuddin shelter gets nothing. Debugging it by re-running the agent would send real trucks
+again. With Agent Time Machine, replays send **0 trucks**, forks **simulate** every dispatch, the fork with the real
+log passes, and bisect names the dispatch log (step 4) as the root cause.
+
+```bash
+atm demo --story blanket
+```
+
 ## Why this matters
 
 Agents are moving into real products, and their failures cost real money and trust. Today's tools (tracing,
@@ -53,7 +92,7 @@ monitoring, evals) **show** you what an agent did. Very few let you **re-run** i
 ```mermaid
 flowchart LR
   subgraph Laptop["Developer laptop"]
-    CLI["atm CLI<br/>record · replay · fork · diff · check · push"]
+    CLI["atm CLI<br/>record · replay · fork · diff · check<br/>bisect · export-test · push"]
     AG["Your Strands agent<br/>+ TimeMachine middleware"]
     ST[(".atm/ run store<br/>runs + content blobs")]
     CLI -->|sets mode, runs it| AG
@@ -66,6 +105,7 @@ flowchart LR
     IDX["indexer Lambda"]
     DDB[("DynamoDB<br/>runs + steps")]
     AMP["Amplify<br/>dashboard"]
+    RUN["playground runner Lambda<br/>(Strands layer)"]
   end
   AG <-->|model calls| BR
   CLI -->|push: presigned URLs| API
@@ -73,6 +113,9 @@ flowchart LR
   S3 -->|S3 event| IDX --> DDB
   AMP --> API --> DDB
   API --> S3
+  AMP -->|ask · replay · fork · bisect| RUN
+  RUN <-->|model calls| BR
+  RUN --> S3
 ```
 
 **Two lines in your agent:**
@@ -106,13 +149,18 @@ Tools not listed as read-only are treated as **side effects**: never re-run duri
   * `--strategy remove` replaces the result with "data unavailable". We found on real Nova that the agent turns
     cautious whenever *any* data is missing, so every step "flips". Bisect therefore only names a cause when the
     effect is **specific** to one step, and otherwise reports *inconclusive* instead of guessing.
+* **Regression tests from recordings (`atm export-test`).** Turn a run, usually the fork that fixed the bug, into
+  a pytest file plus a small fixture. In CI it replays against today's code with **no model calls and no
+  credentials** and re-runs the checks. It fails if behaviour changes (*"diverged at step N"*) or the bug comes back.
+  [`tests/regression/`](tests/regression) holds two such tests made from **real Bedrock (Nova) runs**.
 * **Real checks, not AI judges.** `examples/fog_mode/checks.py` recomputes the facts from the recorded tool
   results: is the status fresh? Does arrival plus the platform walk beat the departure? Did every train number come
   from a tool?
 * **Secrets never leave the laptop.** Emails, phones, cards (Luhn-checked), Aadhaar, PAN and API keys become stable
   placeholders (`<email_1>`) *before* hashing and storing, so replay still matches exactly.
 * **Git-like storage.** Payloads are content-addressed by SHA-256, so forks and replays reuse their parent's data.
-  Pushing 3 replays uploaded 0 new payloads.
+  Pushing 3 replays uploaded 0 new payloads. `atm stats` shows the numbers: in `atm demo`, 160 payload references
+  are stored as 60 files, and the replays served 19,380 tokens from recordings instead of Bedrock.
 * **Tools run one at a time** (`SequentialToolExecutor`), because Strands runs them in parallel by default and that
   scrambles step order.
 
@@ -124,7 +172,8 @@ fingerprint (code hash, lockfile hash, Python and Strands versions) for that rea
 
 ```bash
 pip install -e ".[dev]"
-pytest                                             # 46 tests, offline, no AWS needed
+pytest                                             # 83 tests, offline, no AWS needed
+atm demo                                           # the whole story offline; --live uses Bedrock
 
 atm record -- python examples/fog_mode/bot.py      # needs AWS credentials with Bedrock (Nova) access
 atm replay last --times 3                          # exact replay: 0 model calls
@@ -133,6 +182,8 @@ atm fork <run> --at 6 --system-prompt examples/fog_mode/fixes/stale_data_rule.tx
 atm diff <run-a> <run-b>
 atm check <run> [<run> ...] --checks examples/fog_mode/checks.py
 FOG_FEED=recovered atm bisect <run> --checks examples/fog_mode/checks.py --repeats 3 --all   # root cause
+atm export-test <fork> --checks examples/fog_mode/checks.py --agent atm.demo.fog:build_agent  # CI test
+atm stats                                          # tokens and storage saved
 ```
 
 ### Cloud (optional)
@@ -142,11 +193,16 @@ atm cloud keygen                                   # prints a key (secret) and i
 sam build -t infra/template.yaml && sam deploy --guided   # ApiKeyHash = the hash
 atm cloud login --api <ApiUrl> --key <key> --project demo
 atm push --all
-.\dashboard\deploy.ps1                             # dashboard to Amplify Hosting
+./dashboard/deploy.sh                              # or .\dashboard\deploy.ps1 on Windows
 ```
 
-The `demo` project is public and read-only, so the dashboard ships no key. Every write needs the API key, and AWS
-only stores its hash.
+The `demo` and `playground` projects are public and read-only, so the dashboard ships no key. Every write needs
+the API key, and AWS only stores its hash. `sam build` builds the playground's Strands layer for arm64; it needs
+Python 3.13 locally, or use `sam build --use-container`.
+
+The playground is guarded because it calls a paid model: it only runs the built-in demo agent, limits input sizes,
+and enforces a per-visitor and a daily quota in DynamoDB, with API Gateway throttling on top. See
+[docs/DESIGN.md](docs/DESIGN.md#311-the-public-playground).
 
 ## AWS services used
 
@@ -154,10 +210,10 @@ only stores its hash.
 | --- | --- |
 | **Strands Agents** (AWS open source) | The agent framework; its middleware powers record, replay and fork |
 | **Amazon Bedrock** (Nova 2 Lite) | The demo agent's model |
-| **AWS Lambda** ×2 | `api`: presigned push, runs, run detail, diff. `indexer`: S3 event to DynamoDB (idempotent) |
-| **API Gateway** (HTTP API) | Public read API and authenticated push, throttled |
+| **AWS Lambda** ×3 | `api`: presigned push, runs, run detail, diff. `indexer`: S3 event to DynamoDB (idempotent). `play-runner`: runs the agent for the playground, with an async self-invoke for bisect and Strands in a Lambda layer |
+| **API Gateway** (HTTP API) | Public read API, authenticated push and the playground routes, throttled per route |
 | **Amazon S3** | Private, encrypted store of run bundles and content-addressed payloads |
-| **Amazon DynamoDB** | Single-table index: runs per project and steps per run, plus a GSI for run lookup |
+| **Amazon DynamoDB** | Single-table index: runs per project and steps per run, a GSI for run lookup, and playground quota counters that expire by TTL |
 | **AWS Amplify Hosting** | The dashboard |
 | **Cloudscape** (AWS open source) | The dashboard's design system, the same one the AWS Console uses |
 | **AWS SAM** | Infrastructure as code (`infra/template.yaml`) |
@@ -165,21 +221,26 @@ only stores its hash.
 ## Project layout
 
 ```
-src/atm/            core: timemachine.py (middleware), hashing, store, diff, checks, scrub, cli, cloud
-src/atm/aws/        Lambda handlers: api.py, indexer.py
-infra/template.yaml SAM stack
-dashboard/          React + Vite + TypeScript dashboard
-examples/fog_mode/  the demo agent, its fixes and its checks
-tests/              46 tests: scripted offline model, real CLI subprocesses, mocked AWS (moto)
+src/atm/            core: timemachine.py (middleware), hashing, store, diff, checks, scrub, bisect, metrics,
+                    session (in-process runs), testing (export-test), cli, cloud
+src/atm/demo/       the Fog Mode agent, its checks, and an offline policy model for `atm demo` and CI
+src/atm/aws/        Lambda handlers: api.py, indexer.py, runner.py (playground)
+infra/              SAM stack and the Strands layer requirements
+dashboard/          React + Vite + TypeScript + Cloudscape dashboard and playground
+examples/fog_mode/  the demo agent script, its fixes and its checks
+tests/              83 tests: scripted and offline models, real CLI subprocesses, mocked AWS (moto)
+tests/regression/   regression tests exported from real Bedrock runs (replay with no credentials)
+docs/DESIGN.md      decisions, the bisect lesson, threat model
 ```
 
 ## Honest limits and what's next
 
 * Strands (Python) agents only for now. Next: an OpenAI/LangGraph adapter and an HTTP-level recorder.
 * Replay covers model and tool calls, not files or browser state. Next: link each step to a file snapshot.
-* Bisect currently removes tool results; next it will also try prompt and model changes per step, and run trials in
-  parallel.
-* Export a fixed fork as an offline pytest for CI.
+* Tools must run one at a time, and streaming output is recorded only as the final message.
+* Bisect re-fetches or removes tool results; next it will also try prompt and model changes per step, and run
+  trials in parallel.
+* The cloud has one API key per stack. Next: per-user sign-in with Amazon Cognito and signed bundles.
 
 ## AI tools used
 
