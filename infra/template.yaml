@@ -211,6 +211,9 @@ Resources:
         Bisect:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /v1/play/bisect, Method: POST }
+        Quota:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/play/quota, Method: GET }
 
   HttpApi:
     Type: AWS::Serverless::HttpApi

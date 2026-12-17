@@ -100,8 +100,10 @@ def test_find_root_cause_points_at_step_2(play):
     _, listing = http("GET", "/v1/projects/playground/runs")
     trials = [r for r in listing["items"] if r.get("purpose") == "bisect"]
     controls = [r for r in listing["items"] if r.get("purpose") == "bisect-control"]
-    assert len(trials) == 5 and len(controls) == 3  # step 2 x3 + two unchanged steps; 3 control reruns
-    assert report["rootCause"]["pValue"] == 0.05 and report["rootCause"]["placeboPasses"] == 0
+    assert len(trials) == 6 and len(controls) == 4  # step 2 x4 + two unchanged steps; 4 control reruns
+    assert report["rootCause"]["pValue"] == 0.0143 and report["rootCause"]["placeboPasses"] == 0
+    _, light = http("GET", f"/v1/runs/{source['runId']}", query={"view": "status"})
+    assert light["meta"]["bisectProgress"] == "finished: root cause step 2"
 
 
 def test_bisect_refuses_a_passing_run_and_non_playground_runs(play, monkeypatch):
@@ -204,3 +206,20 @@ def test_bisect_status_survives_reindex_and_status_view(play):
     assert status == 200
     assert light["meta"]["bisectStatus"] == "done" and light["rootCauseStep"] == 2
     assert "run" not in light and "blobs" not in light  # cheap to poll
+
+
+def test_quota_endpoint_shows_runs_left(play, monkeypatch):
+    monkeypatch.setenv("ATM_PLAY_PER_VISITOR_LIMIT", "5")
+    from atm.aws import runner
+
+    def quota(ip="203.0.113.7"):
+        event = {"rawPath": "/v1/play/quota", "requestContext": {"http": {"method": "GET", "sourceIp": ip}}}
+        response = runner.handler(event, None)
+        assert response["statusCode"] == 200
+        return json.loads(response["body"])
+
+    assert quota()["visitorLeft"] == 5
+    ask()
+    left = quota()
+    assert left["visitorLeft"] == 4 and left["costs"]["bisect"] == 8 and left["costs"]["replay"] == 0
+    assert quota(ip="198.51.100.1")["visitorLeft"] == 5

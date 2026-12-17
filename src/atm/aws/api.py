@@ -167,7 +167,7 @@ def _run_meta(run_id: str) -> dict[str, Any]:
 
     items = table().query(IndexName="GSI1", KeyConditionExpression=Key("GSI1PK").eq(f"RUN#{run_id}"), Limit=1).get("Items", [])
     if not items:
-        raise ApiError(404, "not_found", f"run {run_id} is not indexed (was it pushed?)")
+        raise ApiError(404, "not_found", "This run doesn't exist or has expired (runs are kept for 180 days).")
     return items[0]
 
 
@@ -193,6 +193,7 @@ def get_run_status(event: dict[str, Any], run_id: str) -> dict[str, Any]:
                 "projectId": meta.get("projectId"),
                 "bisectStatus": meta.get("bisectStatus"),
                 "bisectError": meta.get("bisectError"),
+                "bisectProgress": meta.get("bisectProgress"),
             },
             "rootCauseStep": from_dynamo(meta.get("rootCauseStep")),
         },

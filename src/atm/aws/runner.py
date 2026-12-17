@@ -49,7 +49,7 @@ logger.setLevel(logging.INFO)
 RUN_ID = re.compile(r"^run_[0-9]{8}-[0-9]{6}_[0-9a-f]{6}$")
 MAX_QUESTION = 400
 MAX_EDIT = 4000
-COST = {"ask": 1, "fork": 1, "replay": 0, "bisect": 6}  # bisect: up to 3 tries + 3 control reruns
+COST = {"ask": 1, "fork": 1, "replay": 0, "bisect": 8}  # bisect: up to 4 tries + 4 control reruns
 
 
 class PlayError(Exception):
@@ -271,8 +271,11 @@ def bisect(body: dict[str, Any], root: Path) -> dict[str, Any]:
         return run
 
     try:
-        # 3 tries plus 3 control reruns: the smallest design that can reach p = 0.05.
-        report = bisect_run(store, source, CHECKS, runner, repeats=3, stop_at_first=False, placebo=True)
+        # 4 tries plus 4 control reruns: 4/4 vs 0/4 gives p = 0.014, clear of the 0.05 line.
+        report = bisect_run(
+            store, source, CHECKS, runner, repeats=4, stop_at_first=False, placebo=True,
+            on_progress=lambda msg: _progress(source, msg),
+        )
     except NothingToBisect as err:
         _set_meta(source, PLAYGROUND_PROJECT, bisectStatus="nothing", bisectError=str(err))
         return {"status": "nothing", "message": str(err)}
@@ -284,8 +287,39 @@ def bisect(body: dict[str, Any], root: Path) -> dict[str, Any]:
     for trial in trials:
         _publish(root, store.load_run(trial["runId"]), PLAYGROUND_PROJECT)
     _publish(root, store.load_run(source["runId"]), PLAYGROUND_PROJECT)
-    _set_meta(source, PLAYGROUND_PROJECT, bisectStatus="done")
+    root_cause = report.get("rootCause")
+    _set_meta(
+        source, PLAYGROUND_PROJECT, bisectStatus="done",
+        bisectProgress=f"finished: root cause step {root_cause['step']}" if root_cause else "finished: no single step explains it",
+    )
     return {"status": "done", "rootCause": report["rootCause"]}
+
+
+def _progress(source: dict[str, Any], message: str) -> None:
+    """Live progress for the dashboard ("step 2: try 3/4, re-fetching it live")."""
+    try:
+        _set_meta(source, PLAYGROUND_PROJECT, bisectProgress=message[:200])
+    except Exception:  # noqa: BLE001 - progress is cosmetic; never fail the search over it
+        logger.warning("could not record bisect progress", exc_info=True)
+
+
+def quota_left(ip: str) -> dict[str, Any]:
+    """Runs left today for this visitor and for everyone, so the page can show it before you click."""
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    visitor = hashlib.sha256(f"{day}:{ip}".encode()).hexdigest()[:16]
+
+    def used(sk: str) -> int:
+        item = table().get_item(Key={"PK": "QUOTA", "SK": sk}).get("Item") or {}
+        return int(item.get("count", 0))
+
+    per_visitor = int(os.environ.get("ATM_PLAY_PER_VISITOR_LIMIT", "30"))
+    daily = int(os.environ.get("ATM_PLAY_DAILY_LIMIT", "300"))
+    return {
+        "visitorLeft": max(per_visitor - used(f"VISITOR#{day}#{visitor}"), 0),
+        "dailyLeft": max(daily - used(f"DAY#{day}"), 0),
+        "visitorLimit": per_visitor,
+        "costs": COST,
+    }
 
 
 def precheck(action: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -370,10 +404,16 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
 
     path = event.get("rawPath", "")
     method = event.get("requestContext", {}).get("http", {}).get("method", "")
+    ip = event.get("requestContext", {}).get("http", {}).get("sourceIp", "unknown")
+    if method == "GET" and path == "/v1/play/quota":
+        try:
+            return _response(200, quota_left(ip))
+        except Exception:  # noqa: BLE001
+            logger.exception("quota lookup failed")
+            return _response(500, {"error": {"code": "internal", "message": "internal error"}})
     action = ROUTES.get(path)
     if method != "POST" or not action:
         return _response(404, {"error": {"code": "no_route", "message": f"{method} {path} is not a route"}})
-    ip = event.get("requestContext", {}).get("http", {}).get("sourceIp", "unknown")
     root = Path(tempfile.mkdtemp(prefix="atm-"))
     try:
         raw = event.get("body") or "{}"
