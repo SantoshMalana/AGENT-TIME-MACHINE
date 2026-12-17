@@ -286,7 +286,7 @@ class TimeMachine:
         machine.install(agent)
         return machine
 
-    def install(self, agent: Any) -> None:
+    def install(self, agent: Any, *, register_atexit: bool = True) -> None:
         from strands.tools.executors import SequentialToolExecutor
 
         if not isinstance(getattr(agent, "tool_executor", None), SequentialToolExecutor):
@@ -295,7 +295,8 @@ class TimeMachine:
             agent.tool_executor = SequentialToolExecutor()
         agent.add_middleware(InvokeModelStage, self._wrap_model)
         agent.add_middleware(ExecuteToolStage, self._wrap_tool)
-        atexit.register(self.finish)
+        if register_atexit:  # long-lived processes (Lambda, the demo) call finish() themselves
+            atexit.register(self.finish)
 
     # ---- validation ----------------------------------------------------------------------
     def _validate_fork(self) -> None:
@@ -562,6 +563,8 @@ class TimeMachine:
             "argsHash": args_hash,
             "requestBlob": self.store.put_blob({"name": name, "input": args}),
             "resultBlob": self.store.put_blob(result),
+            # Same data with a different toolUseId (e.g. after a fork) is the same result for diffing.
+            "contentHash": sha256_json({k: v for k, v in result.items() if k != "toolUseId"}),
             "status": result.get("status"),
             "error": error,
             "signature": tool_signature(name, args_hash),

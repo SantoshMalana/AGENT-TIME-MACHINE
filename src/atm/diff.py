@@ -79,7 +79,16 @@ def _step_no(row: DiffRow | None) -> int | None:
 
 
 def _payload_key(step: dict[str, Any]) -> str | None:
-    return step.get("responseBlob") if step["type"] == "model" else step.get("resultBlob")
+    if step["type"] == "model":
+        return step.get("responseBlob")
+    # contentHash ignores the toolUseId; older runs only have the blob hash.
+    return step.get("contentHash") or step.get("resultBlob")
+
+
+def _same_payload(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a["type"] == "tool" and a.get("contentHash") and b.get("contentHash"):
+        return a["contentHash"] == b["contentHash"]
+    return (a.get("responseBlob") or a.get("resultBlob")) == (b.get("responseBlob") or b.get("resultBlob"))
 
 
 def _note_for_change(a: dict[str, Any], b: dict[str, Any]) -> str:
@@ -104,7 +113,7 @@ def diff_runs(a: dict[str, Any], b: dict[str, Any]) -> RunDiff:
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
         if op == "equal":
             for sa, sb in zip(steps_a[i1:i2], steps_b[j1:j2]):
-                same_payload = _payload_key(sa) == _payload_key(sb)
+                same_payload = _same_payload(sa, sb)
                 kind = SAME if same_payload else CHANGED
                 note = "" if same_payload else _note_for_change(sa, sb)
                 if same_payload and sb.get("origin") == "overridden":
