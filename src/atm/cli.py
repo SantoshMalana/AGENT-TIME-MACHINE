@@ -341,6 +341,7 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
     console.print(
         f"[bold]Bisecting[/] {source['runId']}: {len(suspects)} tool result(s), {how}, "
         f"{args.repeats} live tr{'y' if args.repeats == 1 else 'ies'} each"
+        + ("" if args.no_control else " plus a control group (same data rerun)")
         + ("" if args.all or args.strategy == "remove" else ", stopping at the first step that explains the failure")
     )
 
@@ -372,6 +373,7 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
             checks_name=os.path.basename(args.checks),
             repeats=args.repeats,
             stop_at_first=not args.all,
+            placebo=not args.no_control,
             on_progress=lambda msg: console.print(f"[dim]  {escape(msg)}[/]"),
         )
     except NothingToBisect as err:
@@ -384,17 +386,22 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
 
 def _print_bisect(report: dict[str, Any]) -> None:
     table = Table(title="Which step's data did the failure depend on?")
-    for col in ("Step", "Tool", "Tries", "Flipped FAIL to PASS", "Verdict", "Fork runs"):
+    for col in ("Step", "Tool", "Changed data: PASS", "Same data (control): PASS", "p-value", "Verdict", "Fork runs"):
         table.add_column(col, overflow="fold")
-    style = {"confirmed": "red bold", "probable": "yellow", "no effect": "dim", "not tested": "dim", "data unchanged": "dim"}
+    style = {
+        "confirmed": "red bold", "probable": "yellow", "flaky": "yellow", "no effect": "dim",
+        "not tested": "dim", "data unchanged": "dim",
+    }
     for c in report["candidates"]:
+        control = c.get("placebo")
         table.add_row(
             str(c["step"]),
             c["tool"],
-            str(len(c["trials"])),
-            f"{c['flips']}/{len(c['trials'])}",
-            f"[{style[c['verdict']]}]{c['verdict']}[/]",
-            ", ".join(t["runId"][-6:] for t in c["trials"]),
+            "data unchanged" if c["verdict"] == "data unchanged" else f"{c['flips']}/{len(c['trials'])}",
+            f"{c['placeboPasses']}/{len(control)}" if control else "-",
+            f"{c['pValue']:.3f}" if c.get("pValue") is not None else "-",
+            f"[{style.get(c['verdict'], 'dim')}]{c['verdict']}[/]",
+            ", ".join(t["runId"][-6:] for t in c["trials"] + (control or [])),
         )
     console.print(table)
     root = report["rootCause"]
@@ -402,9 +409,17 @@ def _print_bisect(report: dict[str, Any]) -> None:
         console.print(f"[yellow bold]Inconclusive:[/] {escape(report['inconclusive'])}")
     elif root:
         change = "fresh data for that step" if report["strategy"] == "refresh" else "that step's result removed"
+        evidence = f"{root['flips']}/{root['tries']} tries pass"
+        if root.get("placeboTries"):
+            evidence += f" vs {root['placeboPasses']}/{root['placeboTries']} with the same data, p = {root['pValue']:.3f}"
         console.print(
-            f"[red bold]Root cause: step {root['step']} ({root['tool']})[/], {root['verdict']} "
-            f"({root['flips']}/{root['tries']} tries). With {change}, the agent stops making the mistake."
+            f"[red bold]Root cause: step {root['step']} ({root['tool']})[/], {root['verdict']} ({evidence}). "
+            f"With {change}, the agent stops making the mistake."
+        )
+    elif report.get("flaky"):
+        console.print(
+            "[yellow]Flaky: rerunning with the SAME data passes about as often as with changed data, so this failure "
+            "comes from model randomness, not from one step's data.[/]"
         )
     else:
         console.print("[yellow]No single tool result explains the failure; the cause is likely in the prompt or the model's reasoning.[/]")
@@ -454,6 +469,12 @@ def cmd_demo(args: argparse.Namespace, _: list[str]) -> int:
     def go(**kw: Any) -> dict[str, Any]:
         return run_agent(store, factory, read_only=agent_module.READ_ONLY_TOOLS, agent_name=story["agent_name"], **kw)
 
+    from .demo import notify
+
+    def sent() -> int:
+        return len(notify.SENT)
+
+    channel = "via Amazon SNS" if os.environ.get("ATM_ALERT_TOPIC_ARN") else "printed; set ATM_ALERT_TOPIC_ARN to send them through Amazon SNS"
     feed = story["feed"]
     previous_feed = os.environ.get(feed)
     os.environ[feed] = "outage"
@@ -465,19 +486,25 @@ def cmd_demo(args: argparse.Namespace, _: list[str]) -> int:
         )
 
         console.rule(f"1  {story['record']}")
+        before = sent()
         source = go(question=agent_module.DEFAULT_QUESTION)
         _print_summary(store, source)
+        console.print(f"Real side effects sent by the recording: [bold]{sent() - before}[/] ({channel})")
 
         console.rule("2  Check: plain Python rules, no AI judge")
         _render_checks(store, [source], checks, "Checks on the original run")
 
         console.rule("3  Replay the failure exactly, three times")
+        before = sent()
         _print_replays(source, [go(mode="replay", source=source["runId"]) for _ in range(3)])
+        console.print(f"Real side effects sent by the 3 replays: [bold green]{sent() - before}[/]")
 
         console.rule(f"4  {story['fork']}")
         fix_step = next(s["n"] for s in source["steps"] if s["type"] == "tool" and s["name"] == story["fork_tool"])
+        before = sent()
         fork = go(mode="fork", source=source["runId"], fork=ForkSpec(at=fix_step, tool_result=story["fix"]))
         _print_diff(store, source, fork)
+        console.print(f"Real side effects sent by the fork: [bold green]{sent() - before}[/] (simulated after the fork point)")
         _render_checks(store, [source, fork], checks, "Original vs fork")
 
         console.rule(f"5  {story['bisect']}")
@@ -603,6 +630,38 @@ def cmd_export_test(args: argparse.Namespace, _: list[str]) -> int:
     console.print(f"  fixture: {escape(str(fixture))}")
     console.print(f"  test:    {escape(str(test_file))}  (expects checks to {'PASS' if expect else 'FAIL'})")
     console.print(f"[dim]Run it: python -m pytest {escape(str(test_file))}  (no model calls, no credentials)[/]")
+    return 0
+
+
+def cmd_export_pairs(args: argparse.Namespace, _: list[str]) -> int:
+    from .pairs import FORMATS, collect_pairs
+
+    store = _store(args)
+    pairs, skipped = collect_pairs(store, args.runs or None)
+    table = Table(title="Preference pairs from forks that fixed a failure")
+    for col in ("Original", "Fixed by", "Step", "Rejected (original)", "Chosen (fork)"):
+        table.add_column(col, overflow="fold")
+    for p in pairs:
+        table.add_row(
+            p["meta"]["originalRun"][-6:], p["meta"]["fixedRun"][-6:], str(p["step"]),
+            escape(p["meta"]["rejectedDecision"]), escape(p["meta"]["chosenDecision"]),
+        )
+    if pairs:
+        console.print(table)
+    for s in skipped:
+        console.print(f"[dim]skipped fork {s['fork'][-6:]}: {escape(s['reason'])}[/]")
+    if not pairs:
+        console.print("[yellow]No preference pairs yet.[/] Pairs come from prompt forks that turn a failing run into a passing one.")
+        return 1
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    convert = FORMATS[args.format]
+    with open(out, "w", encoding="utf-8") as fh:
+        for p in pairs:
+            fh.write(json.dumps(convert(p), ensure_ascii=False) + "\n")
+    console.print(f"[green]Wrote {len(pairs)} pair(s)[/] to {escape(str(out))} ({args.format} format)")
+    if args.format == "nova":
+        console.print("[dim]Nova DPO on SageMaker AI expects this preference format; AWS recommends on the order of 1,000 pairs.[/]")
     return 0
 
 
@@ -828,7 +887,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("bisect", help="find the step whose data caused a failure, by experiment")
     p.add_argument("run", help="a run that fails its checks")
     p.add_argument("--checks", required=True, help="Python file with check_* functions")
-    p.add_argument("--repeats", type=int, default=1, help="live tries per step (3 gives confirmed/probable)")
+    p.add_argument("--repeats", type=int, default=3, help="live tries per step, and as many control reruns (default 3: p = 0.05 at best)")
+    p.add_argument("--no-control", action="store_true", help="skip the control group (same data rerun); cheaper, weaker evidence")
     p.add_argument(
         "--strategy",
         choices=["refresh", "remove"],
@@ -851,6 +911,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_demo)
 
     sub.add_parser("stats", help="storage and token numbers for this run store").set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("export-pairs", help="turn forks that fixed a failure into preference pairs (DPO training data)")
+    p.add_argument("runs", nargs="*", help="fork runs to export (default: every fork in the store)")
+    p.add_argument("--out", default="pairs.jsonl", help="output JSONL file (default pairs.jsonl)")
+    p.add_argument("--format", choices=["generic", "nova"], default="generic", help="generic prompt/chosen/rejected, or Amazon Nova's DPO format")
+    p.set_defaults(func=cmd_export_pairs)
 
     p = sub.add_parser("export-test", help="turn a run into a pytest regression test (replays offline in CI)")
     p.add_argument("run", help="run id, prefix/suffix, or 'last' (usually the fork that fixed the bug)")
