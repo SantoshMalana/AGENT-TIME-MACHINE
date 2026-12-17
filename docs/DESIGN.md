@@ -148,7 +148,7 @@ That is a specific, testable answer.
 | 2/2 | 0/2 | 0.17 | probable (not enough evidence yet) |
 | 3/3 | 3/3 | 1.0 | **flaky**: the failure is model randomness, not this step's data |
 
-Verdicts: `confirmed` (p ≤ 0.05 against the control), `probable` (most tries flip but the evidence is not significant), `flaky` (the control passes as often), `no effect`, `data unchanged`. Without a control (`--no-control`) the older rule applies: every try flips means confirmed. The control costs as many extra live runs as the tries, and only for steps that flipped. The playground runs 3 + 3.
+Verdicts: `confirmed` (p ≤ 0.05 against the control), `probable` (most tries flip but the evidence is not significant), `flaky` (the control passes as often), `no effect`, `data unchanged`. Without a control (`--no-control`) the older rule applies: every try flips means confirmed. The control costs as many extra live runs as the tries, and only for steps that flipped. The default is 4 + 4 (p = 0.014), so a confirmed cause is not sitting exactly on the 0.05 line; the playground uses the same, and the dashboard shows the search's progress while it runs.
 
 ### 3.9 Regression tests from recordings
 
@@ -190,7 +190,8 @@ Judges and visitors can run the agent from the browser. Because these routes are
 - **Quotas in DynamoDB**, using atomic conditional `ADD` counters, charged only after a request passes validation (a refused request costs nothing):
   - a per-visitor daily limit, keyed on a hash of the source IP with the date as salt (the raw IP is never stored);
   - a global daily limit;
-  - a bisect costs 6 units (3 tries plus 3 control reruns), and a replay costs nothing because it makes no model calls.
+  - a bisect costs 8 units (4 tries plus 4 control reruns), and a replay costs nothing because it makes no model calls;
+  - `GET /v1/play/quota` tells the page how many runs a visitor has left, before they click.
 - **API Gateway throttles** each playground route on top of the quotas.
 - **Bisect runs asynchronously.** The route returns 202, and the Lambda invokes itself with `InvocationType=Event`, because a bisect takes longer than the 30-second HTTP API limit. The dashboard polls `meta.bisectStatus`.
 - **Strands is in a Lambda layer** used only by the runner, so the read-only API and the indexer stay small and start fast.

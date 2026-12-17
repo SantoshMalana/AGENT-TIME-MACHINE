@@ -21,13 +21,20 @@ volunteers claim the same bundle"). Agent Time Machine is the tool that debugs t
 
 ## Try it in 2 minutes
 
+**Watch the story first, no waiting.** [Play the story](https://main.d2oumwbp2wd58q.amplifyapp.com/#/run/run_20261217-162827_167e78?tour=1)
+walks through seven real Amazon Bedrock (Nova) runs with captions: the failure, the exact replay, the fork that fixes
+it, the root cause against a control group, side effects that never repeat, the agent's words vs its actions, and the
+fix exported as a test and a training pair.
+
 **In the browser, nothing to install.** Open the [playground](https://main.d2oumwbp2wd58q.amplifyapp.com/#/playground)
 and ask the Fog Mode agent a question. It runs for real on AWS Lambda and Amazon Bedrock. Then, on the run page:
 
 1. **Replay exactly**: the diff shows the replay is identical, with 0 model calls.
 2. **Fork here** on step 2: click *Use the real status*, and the checks turn from FAIL to PASS.
 3. **Find root cause**: Agent Time Machine re-fetches each tool step on its own, compares it with a control group
-   that reruns the same data, and names step 2 (*3/3 vs 0/3, p = 0.05*).
+   that reruns the same data, and names step 2 (*4/4 vs 0/4, p = 0.014*). Live progress shows while it runs.
+4. **Export** the fix as a pytest regression test (the recording is embedded; it replays in CI with no credentials)
+   or, for a prompt fix, as a training pair in Amazon Nova's DPO format.
 
 **On your machine, no AWS account needed.** The whole story runs offline in about 10 seconds:
 
@@ -151,7 +158,7 @@ Tools not listed as read-only are treated as **side effects**: never re-run duri
   time, re-run the agent live and re-check. A pass on its own proves little, because live model calls vary: maybe a
   plain rerun would have passed too. So every step that flips is also rerun the same number of times with its
   **original** data (a placebo), and the two groups are compared with **Fisher's exact test**. A step is *confirmed*
-  only when the change beats the control (3/3 vs 0/3 gives p = 0.05; `--repeats 4` gives p = 0.014). If the same
+  only when the change beats the control (the default 4/4 vs 0/4 gives p = 0.014; 3/3 vs 0/3 is exactly 0.05). If the same
   data passes just as often, the failure is reported as **flaky**: model randomness, not one step's data.
   * `--strategy refresh` (default) re-fetches that one tool live with the same arguments: *what if it had returned
     today's data?* In causal terms this is a **surgical intervention**: it changes only that value, to its true value.
@@ -192,7 +199,7 @@ fingerprint (code hash, lockfile hash, Python and Strands versions) for that rea
 
 ```bash
 pip install -e ".[dev]"
-pytest                                             # 99 tests, offline, no AWS needed
+pytest                                             # 104 tests, offline, no AWS needed
 atm demo                                           # the whole story offline; --live uses Bedrock
 
 atm record -- python examples/fog_mode/bot.py      # needs AWS credentials with Bedrock (Nova) access
@@ -201,10 +208,12 @@ atm fork <run> --at 2 --tool-result examples/fog_mode/fixes/real_status_12056.js
 atm fork <run> --at 6 --system-prompt examples/fog_mode/fixes/stale_data_rule.txt
 atm diff <run-a> <run-b>
 atm check <run> [<run> ...] --checks examples/fog_mode/checks.py
-FOG_FEED=recovered atm bisect <run> --checks examples/fog_mode/checks.py --all   # root cause, with a control group
+FOG_FEED=recovered atm bisect <run> --checks examples/fog_mode/checks.py --all   # root cause, 4 tries + 4 controls
 atm export-test <fork> --checks examples/fog_mode/checks.py --agent atm.demo.fog:build_agent  # CI test
 atm export-pairs --format nova --out pairs.jsonl   # forks that fixed a failure -> DPO preference pairs
 atm stats                                          # tokens and storage saved
+atm pull --project playground                      # download public runs (no key) and replay them locally
+atm check --all --agent fog-mode --checks examples/fog_mode/checks.py   # re-check every run after a rule change
 ```
 
 ### Cloud (optional)
@@ -286,7 +295,7 @@ src/atm/aws/        Lambda handlers: api.py, indexer.py, runner.py (playground)
 infra/              SAM stack and the Strands layer requirements
 dashboard/          React + Vite + TypeScript + Cloudscape dashboard and playground
 examples/           fog_mode/ and blanket_run/: agent scripts, their fixes and their checks
-tests/              99 tests: scripted and offline models, real CLI subprocesses, mocked AWS (moto)
+tests/              104 tests: scripted and offline models, real CLI subprocesses, mocked AWS (moto)
 tests/regression/   regression tests exported from real Bedrock runs (replay with no credentials)
 docs/DESIGN.md      decisions, the bisect lesson, threat model
 ```
