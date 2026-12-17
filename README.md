@@ -269,7 +269,11 @@ These came out of using the tool on Amazon Nova 2 Lite, not from the offline dem
    sending 150 of 100. In another fork it wrote "I've **staged** the deliveries… please advise", while the timeline
    shows it had already called `dispatch_blankets` three times. In production, three trucks would have left. Only
    the step-by-step record shows this, and the checks fail it whatever the answer says.
-4. **The control group matters, and on these bugs the data was the cause.** Both stories' root causes held up
+4. **Promises without actions, and invented inputs.** Across 18 real Fog Mode runs (originals and forks), 4 told the
+   traveller "I'll send you an SMS with this advice right now" and never called `send_alert`, and 3 asked for the
+   platform walk between platforms 4 and 10, which neither the traveller nor any tool mentioned (the trains use 2 and
+   16). Both are caught by deterministic checks (*sms promise kept*, *right platforms*), not by reading the answer.
+5. **The control group matters, and on these bugs the data was the cause.** Both stories' root causes held up
    against same-data reruns: 3/3 vs 0/3, p = 0.05.
 
 ## Related work, and what is different here
