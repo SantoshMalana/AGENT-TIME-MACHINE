@@ -68,15 +68,25 @@ class ForkSpec:
     at: int
     tool_result: Any = None  # new return value for the tool at step `at`
     system_prompt: str | None = None  # new system prompt for model calls at step >= `at`
+    refresh: bool = False  # re-run the tool at step `at` live (today's data) instead of using the recording
 
     def to_dict(self) -> dict[str, Any]:
-        return {"at": self.at, "toolResult": self.tool_result, "systemPrompt": self.system_prompt}
+        return {"at": self.at, "toolResult": self.tool_result, "systemPrompt": self.system_prompt, "refresh": self.refresh}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "ForkSpec | None":
         if not data:
             return None
-        return cls(at=int(data["at"]), tool_result=data.get("toolResult"), system_prompt=data.get("systemPrompt"))
+        return cls(
+            at=int(data["at"]),
+            tool_result=data.get("toolResult"),
+            system_prompt=data.get("systemPrompt"),
+            refresh=bool(data.get("refresh")),
+        )
+
+
+class RefreshUnchanged(RuntimeError):
+    """A refresh fork found the tool returns exactly the recorded data: nothing to test, stop early."""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -219,6 +229,7 @@ class TimeMachine:
         }
 
         # --- cursors ---
+        self._stop_reason: str | None = None  # set when a refresh fork finds unchanged data
         self._step = 0  # last committed step number
         self._model_cursor = 0  # index into source model steps
         self._tool_parent: dict[str, int] = {}  # toolUseId -> model step that asked for it
@@ -244,7 +255,12 @@ class TimeMachine:
             system_prompt = None
             if env.get("ATM_FORK_SYSTEM_PROMPT"):
                 system_prompt = Path(env["ATM_FORK_SYSTEM_PROMPT"]).read_text(encoding="utf-8")
-            fork = ForkSpec(at=int(env["ATM_FORK_AT"]), tool_result=tool_result, system_prompt=system_prompt)
+            fork = ForkSpec(
+                at=int(env["ATM_FORK_AT"]),
+                tool_result=tool_result,
+                system_prompt=system_prompt,
+                refresh=env.get("ATM_FORK_REFRESH") == "1",
+            )
         command = json.loads(env["ATM_COMMAND"]) if env.get("ATM_COMMAND") else [sys.executable, *sys.argv]
         return cls(
             RunStore(env.get("ATM_DIR", ".atm")),
@@ -291,8 +307,12 @@ class TimeMachine:
         target = steps[self.fork.at]
         if self.fork.tool_result is not None and target["type"] != "tool":
             raise ValueError(f"step {self.fork.at} is a {target['type']} step; a new tool result needs a tool step")
-        if self.fork.tool_result is None and self.fork.system_prompt is None:
-            raise ValueError("a fork needs a change: a new tool result or a new system prompt")
+        if self.fork.refresh and target["type"] != "tool":
+            raise ValueError(f"step {self.fork.at} is a {target['type']} step; refreshing needs a tool step")
+        if self.fork.refresh and self.fork.tool_result is not None:
+            raise ValueError("a fork can refresh a tool or replace its result, not both")
+        if self.fork.tool_result is None and self.fork.system_prompt is None and not self.fork.refresh:
+            raise ValueError("a fork needs a change: a new tool result, a new system prompt or a refresh")
 
     # ---- mode logic ------------------------------------------------------------------------
     def _serving_from_recording(self, n: int) -> bool:
@@ -330,6 +350,9 @@ class TimeMachine:
 
     # ---- model stage --------------------------------------------------------------------
     async def _wrap_model(self, context: Any, next_fn: Any) -> AsyncIterator[Any]:
+        if self._stop_reason:
+            self._finished = True
+            raise RefreshUnchanged(self._stop_reason)
         n = self._step + 1  # committed only on success, so retries reuse the same number
         system_prompt = self._effective_system_prompt(n, context.system_prompt)
         if system_prompt is not context.system_prompt:
@@ -445,6 +468,32 @@ class TimeMachine:
             result = self._clean(self._overridden_result(tool_use_id, n))
             yield ToolResultEvent(result)
             self._record_tool(n, name, tool_use_id, args, args_hash, effect, result, origin="overridden")
+            return
+
+        if self.mode == "fork" and self.fork and n == self.fork.at and self.fork.refresh:
+            # Re-run just this tool live with the same arguments: "what if it had returned today's data?"
+            started = time.perf_counter()
+            captured: ToolResultEvent | None = None
+            async for event in next_fn(context):
+                if isinstance(event, ToolResultEvent):
+                    captured = event  # held back until we know the data actually changed
+                else:
+                    yield event
+            if captured is None:  # pragma: no cover
+                return
+            result = self._clean(to_jsonable(captured.tool_result))
+            recorded = next((s for s in (self.source or {}).get("steps", []) if s["n"] == n), None)
+            latency = int((time.perf_counter() - started) * 1000)
+            self._record_tool(n, name, tool_use_id, args, args_hash, effect, result, origin="refreshed", latency_ms=latency)
+            if recorded and sha256_json(result) == recorded.get("resultBlob"):
+                # Identical data cannot explain a different outcome: stop before spending model calls.
+                # Strands' tool runner swallows exceptions raised here, so the stop happens at the next
+                # model call instead (model-stage exceptions do reach the caller).
+                self.run["status"] = "unchanged"
+                self.run["endedAt"] = now_iso()
+                self.store.save_run(self.run)
+                self._stop_reason = f"step {n} ({name}) returns exactly the recorded data"
+            yield captured
             return
 
         if effect == "effect" and self.mode == "fork" and not self.allow_effects:

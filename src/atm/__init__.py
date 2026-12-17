@@ -7,7 +7,7 @@ __all__ = ["ForkSpec", "ReplayDivergence", "RunStore", "TimeMachine", "__version
 
 def __getattr__(name: str):
     # Lazy imports: the AWS Lambdas import atm.diff / atm.aws without needing strands installed.
-    if name in ("TimeMachine", "ForkSpec", "ReplayDivergence"):
+    if name in ("TimeMachine", "ForkSpec", "ReplayDivergence", "RefreshUnchanged"):
         from . import timemachine
 
         return getattr(timemachine, name)
