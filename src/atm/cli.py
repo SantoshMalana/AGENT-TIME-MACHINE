@@ -4,6 +4,7 @@
     atm replay RUN [--times 3] [-- python bot.py]
     atm fork RUN --at N (--tool-result FILE | --system-prompt FILE) [--allow-effects]
     atm diff RUN_A RUN_B
+    atm check RUN [RUN ...] --checks checks.py
     atm list
     atm show RUN
 
@@ -225,7 +226,54 @@ def cmd_fork(args: argparse.Namespace, command: list[str]) -> int:
     _print_summary(store, fork_run)
     console.print()
     _print_diff(store, source, fork_run)
+    if args.checks:
+        console.print()
+        _print_checks(store, [source, fork_run], args.checks)
     return code
+
+
+def _short(run: dict[str, Any]) -> str:
+    label = run["kind"]
+    if run.get("forkStep"):
+        label += f" @{run['forkStep']}"
+    return f"{run['runId'][-6:]}\n{label}"
+
+
+def _print_checks(store: RunStore, runs: list[dict[str, Any]], checks_path: str) -> bool:
+    from .checks import load_checks, run_checks, verdict
+
+    checks = load_checks(checks_path)
+    table = Table(title=f"Checks from {checks_path}")
+    table.add_column("Check")
+    for run in runs:
+        table.add_column(_short(run), overflow="fold")
+    per_run = []
+    for run in runs:
+        results = run_checks(store, run, checks)
+        run["verdict"] = verdict(results)
+        store.save_run(run)
+        per_run.append(results)
+    for i, check in enumerate(per_run[0]):
+        cells = []
+        for results in per_run:
+            r = results[i]
+            mark = "[green]✓ PASS[/]" if r.passed else "[red bold]✗ FAIL[/]"
+            cells.append(f"{mark}\n[dim]{escape(r.message)}[/]" if r.message else mark)
+        table.add_row(check.name, *cells)
+    overall = []
+    for results in per_run:
+        ok = all(r.passed for r in results)
+        overall.append("[green bold]PASS[/]" if ok else "[red bold]FAIL[/]")
+    table.add_row("[bold]overall[/]", *overall)
+    console.print(table)
+    return all(all(r.passed for r in results) for results in per_run)
+
+
+def cmd_check(args: argparse.Namespace, _: list[str]) -> int:
+    store = _store(args)
+    runs = [store.load_run(ref) for ref in args.runs]
+    ok = _print_checks(store, runs, args.checks)
+    return 0 if ok else 1
 
 
 def cmd_diff(args: argparse.Namespace, _: list[str]) -> int:
@@ -367,7 +415,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tool-result", help="JSON file with the new result for the tool at --at")
     p.add_argument("--system-prompt", help="text file with the new system prompt, used from --at onwards")
     p.add_argument("--allow-effects", action="store_true", help="really run side-effect tools after the fork")
+    p.add_argument("--checks", help="checks file: show pass/fail for the original and the fork")
     p.set_defaults(func=cmd_fork)
+
+    p = sub.add_parser("check", help="run pass/fail checks (plain Python rules) on one or more runs")
+    p.add_argument("runs", nargs="+", help="run ids, prefixes/suffixes, or 'last'")
+    p.add_argument("--checks", required=True, help="Python file with check_* functions")
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("diff", help="compare two runs and show where they split")
     p.add_argument("a")
