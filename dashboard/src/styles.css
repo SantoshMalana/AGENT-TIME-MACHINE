@@ -72,3 +72,19 @@
   color: #d91515;
   font-weight: 700;
 }
+
+/* Diff on phones: each aligned row becomes a small card, A above B. */
+.diff-card {
+  padding: 10px 12px;
+  border: 1px solid rgba(127, 137, 160, 0.35);
+  border-radius: 10px;
+}
+.diff-card-first {
+  border-color: #d91515;
+}
+.diff-card-side {
+  margin-top: 8px;
+}
+.diff-cell {
+  overflow-wrap: anywhere;
+}

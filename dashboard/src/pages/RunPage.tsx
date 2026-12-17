@@ -11,9 +11,11 @@ import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
 import { getRun, listAllRuns, type RunSummary, type Step } from "../api";
-import { ErrorBox, KindBadge, Loading, RunLink, StepSection, Verdict, useAsync } from "../components";
+import { ErrorBox, KindBadge, Loading, RunLink, StepSection, Verdict, runVerdict, useAsync } from "../components";
 import { Markdown, shortId, when } from "../format";
 import { ForkHereButton, ForkModal, PlayPanel, canPlay } from "../playground";
+
+const DEMO_AGENTS = new Set(["fog-mode", "blanket-run"]);
 
 function tokens(steps: Step[], replayed: boolean): number {
   return steps
@@ -39,7 +41,7 @@ export function RunPage({ runId }: { runId: string }) {
   // Evidence-based root cause (bisect rule): the EARLIEST step whose fork turns this failing run into a pass.
   const forks: RunSummary[] = runs.filter((r) => r.parentRunId === run.runId && r.kind === "fork");
   const allPassingForks =
-    verdict && !verdict.passed
+    verdict && verdict.passed === false
       ? forks.filter((f) => f.verdict === true && f.forkStep).sort((x, y) => (x.forkStep ?? 0) - (y.forkStep ?? 0))
       : [];
   // A data root cause is always a tool step; prompt forks are workarounds, not causes.
@@ -145,7 +147,7 @@ export function RunPage({ runId }: { runId: string }) {
             items={[
               { label: "Run ID", value: run.runId },
               { label: "Kind", value: <KindBadge run={run} /> },
-              { label: "Checks", value: <Verdict verdict={verdict ? verdict.passed : null} /> },
+              { label: "Checks", value: <Verdict verdict={runVerdict(run)} /> },
               {
                 label: "Status",
                 value: (
@@ -186,7 +188,9 @@ export function RunPage({ runId }: { runId: string }) {
                 id: "result",
                 header: "Result",
                 cell: (c) =>
-                  c.passed ? (
+                  c.passed === null ? (
+                    <StatusIndicator type="stopped" wrapText={false}>N/A</StatusIndicator>
+                  ) : c.passed ? (
                     <StatusIndicator type="success" wrapText={false}>Pass</StatusIndicator>
                   ) : (
                     <StatusIndicator type="error" wrapText={false}>Fail</StatusIndicator>
@@ -281,7 +285,9 @@ export function RunPage({ runId }: { runId: string }) {
                     ? "This result was changed by the fork"
                     : step.origin === "simulated"
                       ? "Side effect not executed during the fork"
-                      : null;
+                      : step.effectClass === "effect" && DEMO_AGENTS.has(run.agentName ?? "")
+                        ? "Demo tool: the message is printed to a log, never really sent"
+                        : null;
               return (
                 <StepSection
                   key={step.n}

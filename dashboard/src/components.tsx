@@ -56,7 +56,16 @@ export function KindBadge({ run }: { run: Pick<RunSummary, "kind" | "forkStep" |
   return <Badge color={color}>{label}</Badge>;
 }
 
-export function Verdict({ verdict }: { verdict: boolean | null | undefined }) {
+export type VerdictValue = boolean | null | undefined | "n/a";
+
+/** A run's overall result: true / false, "n/a" when no rule applied, null when never checked. */
+export function runVerdict(run: { verdict?: { passed: boolean | null } | null }): VerdictValue {
+  if (!run.verdict) return null;
+  return run.verdict.passed ?? "n/a";
+}
+
+export function Verdict({ verdict }: { verdict: VerdictValue }) {
+  if (verdict === "n/a") return <StatusIndicator type="stopped">Not applicable</StatusIndicator>;
   if (verdict === null || verdict === undefined) return <StatusIndicator type="stopped">Not checked</StatusIndicator>;
   return verdict ? <StatusIndicator type="success">Passed</StatusIndicator> : <StatusIndicator type="error">Failed</StatusIndicator>;
 }

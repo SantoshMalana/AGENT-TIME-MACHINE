@@ -30,7 +30,7 @@ export interface Step {
 
 export interface CheckResult {
   name: string;
-  passed: boolean;
+  passed: boolean | null; // null: the rule does not apply to this run
   message: string;
 }
 
@@ -46,7 +46,7 @@ export interface Run {
   input?: string | null;
   finalAnswer?: string | null;
   steps: Step[];
-  verdict?: { passed: boolean; checks: CheckResult[] } | null;
+  verdict?: { passed: boolean | null; checks: CheckResult[] } | null;
   scrubbed?: Record<string, number>;
   divergence?: { step: number; reason: string } | null;
   purpose?: string | null;
@@ -84,7 +84,7 @@ export interface RunSummary {
   input?: string;
   finalAnswer?: string;
   stepCount: number;
-  verdict: boolean | null;
+  verdict: boolean | null | "n/a";
   purpose?: string | null;
   rootCauseStep?: number | null;
   modelCallsLive?: number;
@@ -177,6 +177,17 @@ export function getRun(runId: string, fresh = false): Promise<RunDetail> {
     detailCache.set(runId, p);
   }
   return detailCache.get(runId)!;
+}
+
+export interface RunStatus {
+  runId: string;
+  meta: RunMeta;
+  rootCauseStep: number | null;
+}
+
+/** Cheap status poll (DynamoDB only, no payloads). */
+export function getRunStatus(runId: string): Promise<RunStatus> {
+  return get<RunStatus>(`/v1/runs/${encodeURIComponent(runId)}?view=status`);
 }
 
 export function getDiff(a: string, b: string): Promise<DiffResult> {

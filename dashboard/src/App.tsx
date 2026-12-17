@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import Alert from "@cloudscape-design/components/alert";
 import AppLayout from "@cloudscape-design/components/app-layout";
+import Button from "@cloudscape-design/components/button";
 import BreadcrumbGroup from "@cloudscape-design/components/breadcrumb-group";
 import SideNavigation from "@cloudscape-design/components/side-navigation";
 import TopNavigation from "@cloudscape-design/components/top-navigation";
@@ -39,20 +41,35 @@ function loadMode(): Mode {
   }
 }
 
-function parse(hash: string): { page: "runs" | "run" | "diff" | "playground"; a?: string; b?: string } {
+type Page = "runs" | "run" | "diff" | "playground" | "missing";
+
+function parse(hash: string): { page: Page; a?: string; b?: string } {
   const path = hash.replace(/^#/, "") || "/";
   if (path === "/playground") return { page: "playground" };
   const run = path.match(/^\/run\/([^/]+)$/);
   if (run) return { page: "run", a: decodeURIComponent(run[1]) };
   const diff = path.match(/^\/diff\/([^/]+)\/([^/]+)$/);
   if (diff) return { page: "diff", a: decodeURIComponent(diff[1]), b: decodeURIComponent(diff[2]) };
-  return { page: "runs" };
+  return path === "/" ? { page: "runs" } : { page: "missing" };
+}
+
+function titleFor(route: { page: Page; a?: string; b?: string }): string {
+  const name = "Agent Time Machine";
+  if (route.page === "run" && route.a) return `Run ${shortId(route.a)} · ${name}`;
+  if (route.page === "diff" && route.a && route.b) return `Compare ${shortId(route.a)} vs ${shortId(route.b)} · ${name}`;
+  if (route.page === "playground") return `Try it yourself · ${name}`;
+  if (route.page === "missing") return `Page not found · ${name}`;
+  return name;
 }
 
 export function App() {
   const hash = useHash();
   const route = parse(hash);
   const [mode, setMode] = useState<Mode>(loadMode);
+
+  useEffect(() => {
+    document.title = titleFor(route);
+  }, [hash]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     applyMode(mode);
@@ -77,6 +94,7 @@ export function App() {
       <div id="top-nav">
         <TopNavigation
           identity={{ href: "#/", title: "Agent Time Machine", logo: { src: LOGO, alt: "Agent Time Machine" } }}
+          i18nStrings={{ overflowMenuTriggerText: "More", overflowMenuTitleText: "All features" }}
           utilities={[
             {
               type: "button",
@@ -87,7 +105,14 @@ export function App() {
             ...(PLAY_ENABLED
               ? [{ type: "button" as const, text: "Try it yourself", href: "#/playground", iconName: "caret-right-filled" as const }]
               : []),
-            { type: "button", text: "GitHub", href: REPO, external: true, externalIconAriaLabel: "(opens in a new tab)" },
+            {
+              type: "button",
+              text: "GitHub",
+              iconName: "external",
+              href: REPO,
+              external: true,
+              externalIconAriaLabel: "(opens in a new tab)",
+            },
           ]}
         />
       </div>
@@ -122,6 +147,10 @@ export function App() {
             <RunPage runId={route.a} />
           ) : route.page === "playground" ? (
             <PlaygroundPage />
+          ) : route.page === "missing" ? (
+            <Alert type="warning" header="Page not found" action={<Button href="#/">Go to runs</Button>}>
+              This link does not match any page. Runs live at #/run/&lt;runId&gt; and comparisons at #/diff/&lt;a&gt;/&lt;b&gt;.
+            </Alert>
           ) : route.page === "diff" && route.a && route.b ? (
             <DiffPage a={route.a} b={route.b} />
           ) : (

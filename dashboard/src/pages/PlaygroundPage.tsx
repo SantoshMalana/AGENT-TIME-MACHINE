@@ -119,7 +119,13 @@ export function PlaygroundPage() {
                 label="Traveller's question"
                 description="Any wording works. The agent always sees tonight's (simulated) railway data."
                 constraintText={`${trimmed.length} / ${MAX_QUESTION} characters`}
-                errorText={trimmed.length > MAX_QUESTION ? `Keep it under ${MAX_QUESTION} characters.` : undefined}
+                errorText={
+                  trimmed.length > MAX_QUESTION
+                    ? `Keep it under ${MAX_QUESTION} characters.`
+                    : trimmed.length > 0 && trimmed.length < 5
+                      ? "Please write at least 5 characters."
+                      : undefined
+                }
               >
                 <Textarea value={question} onChange={({ detail }) => setQuestion(detail.value)} rows={4} disabled={busy} />
               </FormField>

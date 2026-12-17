@@ -11,7 +11,7 @@ import Modal from "@cloudscape-design/components/modal";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Textarea from "@cloudscape-design/components/textarea";
-import { PLAYGROUND, PLAY_ENABLED, PROJECT, getRun, play, type RunDetail, type Step } from "./api";
+import { PLAYGROUND, PLAY_ENABLED, PROJECT, getRunStatus, play, type RunDetail, type Step } from "./api";
 import fixtures from "./demo-fixtures.json";
 import { toolArgs, toolResult } from "./format";
 
@@ -50,7 +50,10 @@ function errorText(err: unknown): string {
 function systemPromptOf(detail: RunDetail, step: Step): string {
   const blob = detail.blobs[step.requestBlob];
   const prompt = blob?.system_prompt;
-  return typeof prompt === "string" ? prompt : "";
+  if (typeof prompt === "string") return prompt;
+  // Strands sends the system prompt as content blocks: [{text: "..."}]
+  if (Array.isArray(prompt)) return prompt.map((b: any) => (typeof b?.text === "string" ? b.text : "")).join("\n");
+  return "";
 }
 
 /** "Fork here" dialog: edit one tool result (tool step) or the system prompt from this step on (model step). */
@@ -170,11 +173,13 @@ export function PlayPanel({ detail, onChanged }: { detail: RunDetail; onChanged:
     const tick = async () => {
       if (!alive) return;
       try {
-        const fresh = await getRun(run.runId, true);
+        const fresh = await getRunStatus(run.runId);
         const status = fresh.meta?.bisectStatus;
-        if (status && status !== "running") {
+        // Finished when the status says so, or when a root cause is already indexed.
+        if ((status && status !== "running") || fresh.rootCauseStep != null) {
           setSearching(false);
           if (status === "failed") setError(fresh.meta?.bisectError || "The root-cause search failed. Please try again.");
+          else if (status === "nothing") setError(fresh.meta?.bisectError || "No step's data explains this failure.");
           else onChanged();
           return;
         }
