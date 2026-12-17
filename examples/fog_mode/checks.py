@@ -8,4 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from atm.demo.fog_checks import check_no_false_confidence, check_no_invented_trains  # noqa: E402,F401
+from atm.demo.fog_checks import (  # noqa: E402,F401
+    check_no_false_confidence,
+    check_no_invented_trains,
+    check_right_platforms,
+    check_sms_promise_kept,
+    check_status_claims_match_data,
+)

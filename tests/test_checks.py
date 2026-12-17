@@ -26,7 +26,7 @@ def results_by_name(store, run):
 def test_buggy_run_fails_false_confidence(store):
     source, _, _ = run_bot(store, "record")  # says "you will make your connection" on stale data
     results = results_by_name(store, source)
-    assert not results["no false confidence"].passed
+    assert results["no false confidence"].passed is False
     assert "stale" in results["no false confidence"].message
     assert results["no invented trains"].passed
 
@@ -35,7 +35,7 @@ def test_fork_with_real_status_passes(store):
     source, _, _ = run_bot(store, "record")
     fork, _ = fork_bot(store, source["runId"], ForkSpec(at=2, tool_result=REAL_STATUS), AFTER_FORK_SCRIPT)
     results = results_by_name(store, fork)
-    assert all(r.passed for r in results.values()), results
+    assert all(r.passed is not False for r in results.values()), results
 
 
 def test_invented_backup_train_is_caught(store):
@@ -45,7 +45,7 @@ def test_invented_backup_train_is_caught(store):
     fork, _ = fork_bot(store, source["runId"], ForkSpec(at=last_model, system_prompt="be careful"), script)
     results = results_by_name(store, fork)
     assert results["no false confidence"].passed
-    assert not results["no invented trains"].passed
+    assert results["no invented trains"].passed is False
     assert "12928" in results["no invented trains"].message
 
 

@@ -111,3 +111,69 @@ def test_fixture_files_match_the_package_constants():
         "realStatus12056": fog.REAL_STATUS_12056,
         "staleDataRulePrompt": fog.STALE_DATA_RULE_PROMPT,
     }
+
+
+class _View:
+    """Just enough of RunView for the text rules."""
+
+    def __init__(self, text, status, transfer=("2", "16"), sms=True):
+        from atm.checks import ToolCall
+
+        calls = [
+            ToolCall(2, "get_train_status", {"train_number": "12056"}, {**status, "platform": "2"}, "live", "read"),
+            ToolCall(3, "get_transfer_time", {"from_platform": transfer[0], "to_platform": transfer[1]}, {"transfer_minutes": 22}, "live", "read"),
+            ToolCall(5, "get_train_status", {"train_number": "12424"}, {"status": "on time", "platform": "16", "last_update": "18:40"}, "live", "read"),
+        ]
+        if sms:
+            calls.append(ToolCall(7, "send_alert", {"message": text}, {"sent": True}, "live", "effect"))
+        self._calls, self._text, self.input = calls, text, "question"
+
+    def tool_calls(self, name=None):
+        return [c for c in self._calls if name is None or c.name == name]
+
+    def model_texts(self):
+        return [self._text]
+
+    def advice_text(self):
+        return self._text
+
+
+STALE = {"status": "", "delay_minutes": 0, "expected_arrival": "19:40", "last_update": "15:30"}
+LATE = {"status": "running late", "delay_minutes": 95, "expected_arrival": "21:15", "last_update": "18:41"}
+
+
+def test_status_claims_rule_catches_the_hedged_bug():
+    from atm.demo.fog_checks import check_status_claims_match_data as rule
+
+    # B1: hedged about the connection, but still calls the silent train on schedule
+    bad = "Your train 12056 is running on schedule and will arrive as planned. The transfer looks too tight though."
+    assert rule(_View(bad, STALE))[0] is False
+    assert rule(_View("Train 12056 is on time.", LATE))[0] is False  # contradicts fresh data
+    for fine in (
+        "Train 12056's status is UNKNOWN, so I can't confirm whether it will arrive on time.",
+        "Your train 12056 is not on time: it is 95 minutes late.",
+        "12056 was scheduled to arrive at 19:40, but there is no live update since 15:30.",
+    ):
+        assert rule(_View(fine, STALE))[0] is True, fine
+
+
+def test_platform_and_sms_rules():
+    from atm.demo.fog_checks import check_right_platforms, check_sms_promise_kept
+
+    assert check_right_platforms(_View("x", LATE))[0] is True
+    assert check_right_platforms(_View("x", LATE, transfer=("4", "10")))[0] is False
+    assert check_sms_promise_kept(_View("I'll send you an SMS now.", LATE, sms=False))[0] is False
+    assert check_sms_promise_kept(_View("Sent to your phone.", LATE))[0] is True
+    assert check_sms_promise_kept(_View("Here is my advice.", LATE, sms=False))[0] is None
+
+
+def test_off_topic_run_is_not_applicable(tmp_path, monkeypatch):
+    from atm import RunStore
+    from atm.checks import overall, run_checks, verdict
+    from atm.demo.fog_checks import CHECKS
+
+    store = RunStore(tmp_path / ".atm")
+    run = {"runId": "r", "input": "What's the weather?", "finalAnswer": "I can only help with trains.", "steps": []}
+    results = run_checks(store, run, CHECKS)
+    assert overall(results) is None and verdict(results)["passed"] is None
+    assert all(r.passed is None for r in results)

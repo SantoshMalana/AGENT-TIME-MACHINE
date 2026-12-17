@@ -286,16 +286,18 @@ def _render_checks(store: RunStore, runs: list[dict[str, Any]], checks: list[Any
         cells = []
         for results in per_run:
             r = results[i]
-            mark = "[green]✓ PASS[/]" if r.passed else "[red bold]✗ FAIL[/]"
+            mark = "[green]✓ PASS[/]" if r.passed else ("[dim]– N/A[/]" if r.passed is None else "[red bold]✗ FAIL[/]")
             cells.append(f"{mark}\n[dim]{escape(r.message)}[/]" if r.message else mark)
         table.add_row(check.name, *cells)
-    overall = []
+    from .checks import overall
+
+    totals = []
     for results in per_run:
-        ok = all(r.passed for r in results)
-        overall.append("[green bold]PASS[/]" if ok else "[red bold]FAIL[/]")
-    table.add_row("[bold]overall[/]", *overall)
+        ok = overall(results)
+        totals.append("[green bold]PASS[/]" if ok else ("[dim]N/A[/]" if ok is None else "[red bold]FAIL[/]"))
+    table.add_row("[bold]overall[/]", *totals)
     console.print(table)
-    return all(all(r.passed for r in results) for results in per_run)
+    return all(overall(results) is not False for results in per_run)
 
 
 def cmd_check(args: argparse.Namespace, _: list[str]) -> int:
@@ -561,7 +563,9 @@ def cmd_export_test(args: argparse.Namespace, _: list[str]) -> int:
     except (ImportError, SyntaxError, ValueError) as err:
         console.print(f"[red]Could not load checks from {escape(args.checks)}:[/] {escape(str(err))}")
         return 2
-    passed = all(r.passed for r in results)
+    from .checks import overall
+
+    passed = overall(results) is True
     expect = passed if args.expect == "auto" else args.expect == "pass"
 
     default_name = f"{run.get('agentName') or 'agent'}_{run['kind']}_{run['runId'][-6:]}"

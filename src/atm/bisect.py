@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .checks import run_checks, verdict
+from .checks import overall, run_checks, verdict
 from .store import RunStore, now_iso
 
 # What the agent sees in the "remove" strategy. Neutral wording: it must not hint at the test.
@@ -98,7 +98,7 @@ def bisect_run(
         raise ValueError(f"unknown strategy '{strategy}', expected one of {STRATEGIES}")
     say = on_progress or (lambda _msg: None)
     base = run_checks(store, source, checks)
-    if all(r.passed for r in base):
+    if overall(base) is not False:
         raise NothingToBisect("this run already passes its checks; there is no failure to explain")
 
     # "remove" must test every step, or specificity cannot be judged.
@@ -123,7 +123,7 @@ def bisect_run(
             fork["verdict"] = verdict(results)
             fork["purpose"] = "bisect"
             store.save_run(fork)
-            passed = all(r.passed for r in results)
+            passed = overall(results) is True
             cand.trials.append({"runId": fork["runId"], "passed": passed})
             say(f"step {cand.step}: {'FAIL -> PASS' if passed else 'still FAIL'}")
         if stop_early and cand.verdict in ("confirmed", "probable"):

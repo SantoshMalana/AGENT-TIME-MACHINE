@@ -118,8 +118,14 @@ def _strip_thinking(text: str) -> str:
 @dataclass
 class CheckResult:
     name: str
-    passed: bool
+    passed: bool | None  # None: the rule does not apply to this run
     message: str = ""
+
+
+def overall(results: list[CheckResult]) -> bool | None:
+    """PASS if every rule that applies passed; None when no rule applied."""
+    applicable = [r.passed for r in results if r.passed is not None]
+    return all(applicable) if applicable else None
 
 
 def load_checks(path: str | Path) -> list[Callable[[RunView], Any]]:
@@ -143,9 +149,9 @@ def run_checks(store: RunStore, run: dict[str, Any], checks: list[Callable[[RunV
         try:
             outcome = check(view)
             if isinstance(outcome, tuple):
-                passed, message = bool(outcome[0]), str(outcome[1])
+                passed, message = (None if outcome[0] is None else bool(outcome[0])), str(outcome[1])
             else:
-                passed, message = bool(outcome), ""
+                passed, message = (None if outcome is None else bool(outcome)), ""
         except AssertionError as err:
             passed, message = False, str(err)
         except Exception as err:  # noqa: BLE001 - a crashing check is a failed check, with the reason
@@ -156,6 +162,6 @@ def run_checks(store: RunStore, run: dict[str, Any], checks: list[Callable[[RunV
 
 def verdict(results: list[CheckResult]) -> dict[str, Any]:
     return {
-        "passed": all(r.passed for r in results),
+        "passed": overall(results),
         "checks": [{"name": r.name, "passed": r.passed, "message": r.message} for r in results],
     }

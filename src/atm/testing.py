@@ -48,7 +48,7 @@ def replay_and_check(
     The fixture folder is copied to a temporary store first, so a test run never changes it.
     `expect_pass` defaults to the verdict stored on the recorded run.
     """
-    from .checks import load_checks, run_checks
+    from .checks import load_checks, overall, run_checks
     from .diff import diff_runs
     from .session import run_agent
     from .store import RunStore
@@ -83,9 +83,9 @@ def replay_and_check(
             loaded = checks if isinstance(checks, list) else load_checks(checks)
             results = run_checks(store, replay, loaded)
             expected = expect_pass if expect_pass is not None else bool((source.get("verdict") or {}).get("passed"))
-            passed = all(r.passed for r in results)
+            passed = overall(results) is True
             if passed != expected:
-                failing = "; ".join(f"{r.name}: {r.message}" for r in results if not r.passed) or "all checks passed"
+                failing = "; ".join(f"{r.name}: {r.message}" for r in results if r.passed is False) or "all checks passed"
                 raise RegressionFailure(
                     f"expected the checks to {'PASS' if expected else 'FAIL'} but they {'PASS' if passed else 'FAIL'} ({failing})"
                 )
