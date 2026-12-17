@@ -17,6 +17,20 @@ Parameters:
     Default: demo
     AllowedPattern: "[a-z0-9][a-z0-9-]{0,39}"
     Description: Project anyone can read (the dashboard ships no key). Put only scrubbed demo runs in it.
+  PlaygroundModelId:
+    Type: String
+    Default: us.amazon.nova-2-lite-v1:0
+    Description: Bedrock model (or inference profile) the public playground runs the Fog Mode agent on.
+  PlaygroundDailyLimit:
+    Type: Number
+    Default: 300
+    MinValue: 0
+    Description: Playground runs allowed per day across all visitors (a bisect counts as 3).
+  PlaygroundVisitorLimit:
+    Type: Number
+    Default: 30
+    MinValue: 0
+    Description: Playground runs allowed per visitor (hashed source IP) per day.
 
 Globals:
   Function:
@@ -30,6 +44,7 @@ Globals:
         ATM_BUCKET: !Sub "atm-data-${AWS::AccountId}-${AWS::Region}"
         ATM_TABLE: !Ref RunsTable
         ATM_PUBLIC_PROJECT: !Ref PublicProject
+        ATM_PUBLIC_PROJECTS: !Sub "${PublicProject},playground"
         ATM_API_KEY_HASH: !Ref ApiKeyHash
 
 Resources:
@@ -78,6 +93,9 @@ Resources:
             - { AttributeName: GSI1SK, KeyType: RANGE }
           Projection:
             ProjectionType: ALL
+      TimeToLiveSpecification:  # playground quota counters expire on their own
+        AttributeName: expiresAt
+        Enabled: true
 
   # ---- compute ---------------------------------------------------------------------------
   IndexerFunction:
@@ -130,6 +148,62 @@ Resources:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /v1/health, Method: GET }
 
+  # ---- playground: judges and visitors run the real agent from the dashboard ---------------
+  StrandsLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      Description: Strands Agents SDK and its dependencies (only the playground runner needs them).
+      ContentUri: layer/
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Delete
+    Metadata:
+      BuildMethod: python3.13
+      BuildArchitecture: arm64
+
+  RunnerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      # Fixed name so the function can invoke itself (async bisect) without a template cycle.
+      FunctionName: !Sub "${AWS::StackName}-play-runner"
+      Handler: atm.aws.runner.handler
+      Description: Public playground - ask, replay, fork and bisect the Fog Mode agent on Bedrock.
+      MemorySize: 1024
+      Timeout: 120
+      Layers: [!Ref StrandsLayer]
+      Environment:
+        Variables:
+          ATM_DEMO_MODEL: !Ref PlaygroundModelId
+          ATM_PLAY_DAILY_LIMIT: !Ref PlaygroundDailyLimit
+          ATM_PLAY_PER_VISITOR_LIMIT: !Ref PlaygroundVisitorLimit
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Sub "atm-data-${AWS::AccountId}-${AWS::Region}"
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RunsTable
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/*"
+                - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*"
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-play-runner"
+      Events:
+        Ask:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/play/ask, Method: POST }
+        Replay:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/play/replay, Method: POST }
+        Fork:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/play/fork, Method: POST }
+        Bisect:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/play/bisect, Method: POST }
+
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -141,6 +215,11 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 20
         ThrottlingRateLimit: 10
+      RouteSettings:  # the playground calls a paid model: keep it slow on purpose
+        "POST /v1/play/ask": { ThrottlingBurstLimit: 3, ThrottlingRateLimit: 1 }
+        "POST /v1/play/fork": { ThrottlingBurstLimit: 3, ThrottlingRateLimit: 1 }
+        "POST /v1/play/bisect": { ThrottlingBurstLimit: 2, ThrottlingRateLimit: 1 }
+        "POST /v1/play/replay": { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 2 }
 
 Outputs:
   ApiUrl:
@@ -150,3 +229,5 @@ Outputs:
     Value: !Ref DataBucket
   TableName:
     Value: !Ref RunsTable
+  PlaygroundFunction:
+    Value: !Ref RunnerFunction
