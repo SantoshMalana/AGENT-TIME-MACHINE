@@ -103,7 +103,9 @@ def dispatch_blankets(request_id: str, shelter: str, blankets: int) -> dict:
         blankets: How many blankets to send.
     """
     DISPATCHED.append({"request_id": request_id, "shelter": shelter, "blankets": blankets})
-    print(f"\n[TRUCK DISPATCHED] {blankets} blankets to {shelter} ({request_id})\n")
+    from .notify import notify  # Amazon SNS when ATM_ALERT_TOPIC_ARN is set, else printed
+
+    notify("TRUCK DISPATCHED", f"{blankets} blankets to {shelter} ({request_id})")
     return {"dispatched": True, "dispatch_id": f"D-{request_id}-1900", "blankets": blankets}
 
 

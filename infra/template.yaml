@@ -97,6 +97,16 @@ Resources:
         AttributeName: expiresAt
         Enabled: true
 
+  # Real alerts for the demo agents: `atm` on a developer machine publishes here when
+  # ATM_ALERT_TOPIC_ARN is set (subscribe an email with `aws sns subscribe`). The public
+  # playground never gets the variable, so visitors cannot send anyone a message.
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-alerts"
+      DisplayName: Agent Time Machine demo alerts
+      KmsMasterKeyId: alias/aws/sns
+
   # ---- compute ---------------------------------------------------------------------------
   IndexerFunction:
     Type: AWS::Serverless::Function
@@ -167,7 +177,7 @@ Resources:
       Handler: atm.aws.runner.handler
       Description: Public playground - ask, replay, fork and bisect the Fog Mode agent on Bedrock.
       MemorySize: 1024
-      Timeout: 120
+      Timeout: 300
       Layers: [!Ref StrandsLayer]
       Environment:
         Variables:
@@ -229,3 +239,6 @@ Outputs:
     Value: !Ref RunsTable
   PlaygroundFunction:
     Value: !Ref RunnerFunction
+  AlertTopicArn:
+    Description: Set ATM_ALERT_TOPIC_ARN to this to make the demo agents' alerts real
+    Value: !Ref AlertTopic

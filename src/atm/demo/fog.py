@@ -158,8 +158,9 @@ def send_alert(message: str) -> dict:
     Args:
         message: The SMS text to send.
     """
-    print(f"\n[SMS SENT to Rahul] {message}\n")
-    return {"sent": True}
+    from .notify import notify  # Amazon SNS when ATM_ALERT_TOPIC_ARN is set, else printed
+
+    return notify("SMS SENT to Rahul", message)
 
 
 # ---- agent ----------------------------------------------------------------------------------
