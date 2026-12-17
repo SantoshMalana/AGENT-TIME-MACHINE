@@ -1,0 +1,4 @@
+# Keep shell scripts runnable on Linux/macOS/Codespaces even when committed from Windows.
+*.sh text eol=lf
+# Recorded fixtures are data: never rewrite their line endings (hashes cover the bytes).
+tests/regression/fixtures/** -text
