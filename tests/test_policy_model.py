@@ -177,3 +177,23 @@ def test_off_topic_run_is_not_applicable(tmp_path, monkeypatch):
     results = run_checks(store, run, CHECKS)
     assert overall(results) is None and verdict(results)["passed"] is None
     assert all(r.passed is None for r in results)
+
+
+def test_hedged_promise_is_not_a_promise():
+    """Round 3 B1: 'I cannot guarantee you'll make your connection' is a hedge, not a promise."""
+    from atm.demo.fog_checks import check_no_false_confidence as rule
+
+    hedged = "Rahul, I cannot guarantee you'll make your connection. Please plan on 12394 at 22:40."
+    assert rule(_View(hedged, STALE))[0] is True
+    assert rule(_View("Good news Rahul, you will make your connection comfortably.", STALE))[0] is False
+
+
+def test_sms_offer_is_not_a_promise():
+    """Round 3 B2: 'Would you like me to send you an SMS?' does not oblige send_alert."""
+    from atm.demo.fog_checks import check_sms_promise_kept as rule
+
+    offer = "You will miss 12424. Would you like me to send you an SMS alert with these details?"
+    passed, message = rule(_View(offer, LATE, sms=False))
+    assert passed is None and "offered" in message
+    assert rule(_View("I've sent the details to your phone by SMS.", LATE, sms=False))[0] is False
+    assert rule(_View("I'll send you an SMS with the backup plan.", LATE, sms=True))[0] is True
