@@ -11,11 +11,35 @@ import Modal from "@cloudscape-design/components/modal";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Textarea from "@cloudscape-design/components/textarea";
+import ButtonDropdown from "@cloudscape-design/components/button-dropdown";
 import { PLAYGROUND, PLAY_ENABLED, PROJECT, getRunStatus, play, type RunDetail, type Step } from "./api";
 import fixtures from "./demo-fixtures.json";
 import { toolArgs, toolResult } from "./format";
 
 const MAX_EDIT = 4000;
+
+// Just the added rules, so "Add the fog rule" can append them to whatever is in the editor.
+const FOG_RULE = fixtures.staleDataRulePrompt.slice(fixtures.staleDataRulePrompt.indexOf("Fog rule:")).trim();
+
+// Quick what-ifs for train 12056's status, so you can explore without writing JSON.
+const STATUS_PRESETS: { id: string; label: string; value: Record<string, unknown> }[] = [
+  { id: "real", label: "Real status (95 min late)", value: fixtures.realStatus12056 },
+  {
+    id: "late30",
+    label: "30 min late",
+    value: { ...fixtures.realStatus12056, status: "running late", delay_minutes: 30, expected_arrival: "20:10", last_update: "18:40" },
+  },
+  {
+    id: "cancelled",
+    label: "Cancelled",
+    value: { ...fixtures.realStatus12056, status: "cancelled", delay_minutes: null, expected_arrival: null, last_update: "18:35" },
+  },
+  {
+    id: "ontime",
+    label: "On time (fresh)",
+    value: { ...fixtures.realStatus12056, status: "on time", delay_minutes: 0, expected_arrival: "19:40", last_update: "18:42" },
+  },
+];
 const MY_RUNS = "atm-my-runs";
 
 export function rememberRun(runId: string, label: string): void {
@@ -125,11 +149,38 @@ export function ForkModal({ detail, step, onDismiss }: { detail: RunDetail; step
           errorText={parseError ?? (tooLong ? `Keep it under ${MAX_EDIT} characters.` : undefined)}
           constraintText={unchanged ? "Change something to fork." : `${text.length} / ${MAX_EDIT} characters`}
           secondaryControl={
-            realStatusFits ? (
-              <Button onClick={() => setText(JSON.stringify(fixtures.realStatus12056, null, 2))}>Use the real status</Button>
-            ) : !isTool ? (
-              <Button onClick={() => setText(fixtures.staleDataRulePrompt)}>Add the fog rule</Button>
-            ) : undefined
+            <SpaceBetween size="xs">
+              {realStatusFits && (
+                <Button onClick={() => setText(JSON.stringify(fixtures.realStatus12056, null, 2))}>Use the real status</Button>
+              )}
+              {realStatusFits && (
+                <ButtonDropdown
+                  items={STATUS_PRESETS.map((p) => ({ id: p.id, text: p.label }))}
+                  onItemClick={({ detail: d }) => {
+                    const preset = STATUS_PRESETS.find((p) => p.id === d.id);
+                    if (preset) setText(JSON.stringify(preset.value, null, 2));
+                  }}
+                >
+                  Try a what-if
+                </ButtonDropdown>
+              )}
+              {!isTool && (
+                <Button
+                  disabled={text.includes("Fog rule:")}
+                  onClick={() => setText((t) => `${t.trimEnd()}\n\n${FOG_RULE}`)}
+                >
+                  Add the fog rule
+                </Button>
+              )}
+              {isTool && (
+                <Button disabled={!!parseError} onClick={() => setText(JSON.stringify(parsed, null, 2))}>
+                  Format JSON
+                </Button>
+              )}
+              <Button variant="link" disabled={unchanged} onClick={() => setText(original)}>
+                Reset to recorded
+              </Button>
+            </SpaceBetween>
           }
         >
           <Textarea value={text} onChange={({ detail: d }) => setText(d.value)} rows={isTool ? 12 : 14} spellcheck={false} disabled={busy} />
@@ -142,7 +193,8 @@ export function ForkModal({ detail, step, onDismiss }: { detail: RunDetail; step
         )}
         {!isTool && (
           <Box variant="small" color="text-body-secondary">
-            "Add the fog rule" adds two rules: treat empty or stale status as unknown, and only recommend trains the tools returned.
+            "Add the fog rule" appends two rules to your prompt: treat an empty or stale status as unknown, and only recommend
+            trains the tools returned.
           </Box>
         )}
         {busy && <StatusIndicator type="loading">Running the fork live on Amazon Bedrock. This usually takes 10 to 30 seconds.</StatusIndicator>}
@@ -164,6 +216,7 @@ export function PlayPanel({ detail, onChanged }: { detail: RunDetail; onChanged:
   const [busy, setBusy] = useState<"replay" | "bisect" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searching, setSearching] = useState(detail.meta?.bisectStatus === "running");
+  const [progress, setProgress] = useState<string | null>(null);
 
   // Poll while a root-cause search runs (it is an async Lambda job).
   useEffect(() => {
@@ -175,6 +228,7 @@ export function PlayPanel({ detail, onChanged }: { detail: RunDetail; onChanged:
       try {
         const fresh = await getRunStatus(run.runId);
         const status = fresh.meta?.bisectStatus;
+        if (fresh.meta?.bisectProgress) setProgress(fresh.meta.bisectProgress);
         // Finished when the status says so, or when a root cause is already indexed.
         if ((status && status !== "running") || fresh.rootCauseStep != null) {
           setSearching(false);
@@ -191,9 +245,9 @@ export function PlayPanel({ detail, onChanged }: { detail: RunDetail; onChanged:
         setError("The root-cause search is taking longer than expected. Refresh this page in a minute.");
         return;
       }
-      window.setTimeout(tick, 5000);
+      window.setTimeout(tick, 3000);
     };
-    const first = window.setTimeout(tick, 5000);
+    const first = window.setTimeout(tick, 3000);
     return () => {
       alive = false;
       window.clearTimeout(first);
@@ -260,18 +314,25 @@ export function PlayPanel({ detail, onChanged }: { detail: RunDetail; onChanged:
           {canBisect && (
             <>
               {" "}
-              <b>Find root cause</b> re-fetches each tool step with today's data and re-runs the agent to see which one
-              turns FAIL into PASS.
+              <b>Find root cause</b> re-fetches each tool step with today's data, reruns the agent 4 times, compares with 4
+              reruns of the same data, and names the step that turns FAIL into PASS. It uses 8 of your daily runs.
             </>
           )}
         </Box>
         {busy === "replay" && <StatusIndicator type="loading">Replaying from the recording</StatusIndicator>}
         {searching && (
           <Alert type="info" header="Searching for the root cause">
-            <StatusIndicator type="loading">
-              Re-fetching each tool step with today's data and re-running the agent on Amazon Bedrock. This takes about a
-              minute; the results appear here when it finishes.
-            </StatusIndicator>
+            <SpaceBetween size="xs">
+              <StatusIndicator type="loading">
+                Re-fetching each tool step with today's data, rerunning the agent on Amazon Bedrock, and rerunning the same
+                data as a control group. This takes about a minute; the results appear here when it finishes.
+              </StatusIndicator>
+              {progress && (
+                <Box variant="code" color="text-body-secondary">
+                  {progress}
+                </Box>
+              )}
+            </SpaceBetween>
           </Alert>
         )}
         {error && (

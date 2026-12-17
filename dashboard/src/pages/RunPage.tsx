@@ -1,4 +1,7 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import CopyToClipboard from "@cloudscape-design/components/copy-to-clipboard";
+import Link from "@cloudscape-design/components/link";
+import Toggle from "@cloudscape-design/components/toggle";
 import Alert from "@cloudscape-design/components/alert";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
@@ -10,14 +13,41 @@ import KeyValuePairs from "@cloudscape-design/components/key-value-pairs";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
-import { getRun, listAllRuns, type RunSummary, type Step } from "../api";
-import { ErrorBox, KindBadge, Loading, RunLink, StepSection, Verdict, runVerdict, useAsync } from "../components";
+import { PLAYGROUND, getRun, listAllRuns, type BisectTrial, type RunSummary, type Step } from "../api";
+import { ErrorBox, KindBadge, Loading, RunLink, StepSection, Verdict, formatNumber, runVerdict, useAsync } from "../components";
+import { ExportPanel } from "../exportPanel";
 import { Markdown, shortId, when } from "../format";
 import { ForkHereButton, ForkModal, PlayPanel, canPlay } from "../playground";
 
 // In the public playground the demo agents' side effects are only printed; recorded elsewhere,
 // they may have been real (Amazon SNS), so the note is shown for playground runs only.
 const DEMO_AGENTS = new Set(["fog-mode", "blanket-run"]);
+
+const REPO = "https://github.com/SantoshMalana/AGENT-TIME-MACHINE/blob/main";
+const CHECK_SOURCE: Record<string, string> = {
+  "fog-mode": `${REPO}/src/atm/demo/fog_checks.py`,
+  "blanket-run": `${REPO}/src/atm/demo/blanket_checks.py`,
+};
+const INPUT_LABEL: Record<string, string> = { "fog-mode": "Traveller's question", "blanket-run": "Coordinator's request" };
+
+/** One dot per try, each linking to its run: filled = PASS. */
+function TrialDots({ trials }: { trials: BisectTrial[] }) {
+  return (
+    <span className="trial-dots">
+      {trials.map((t, i) => (
+        <Link key={t.runId} href={`#/run/${t.runId}`} ariaLabel={`try ${i + 1}: ${t.passed ? "pass" : "fail"}`}>
+          <span className={t.passed ? "dot dot-pass" : "dot dot-fail"} title={`try ${i + 1}: ${t.passed ? "PASS" : "FAIL"}`}>
+            {t.passed ? "●" : "○"}
+          </span>
+        </Link>
+      ))}
+    </span>
+  );
+}
+
+function jumpTo(step: number) {
+  document.getElementById(`step-${step}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
 
 function tokens(steps: Step[], replayed: boolean): number {
   return steps
@@ -28,11 +58,16 @@ function tokens(steps: Step[], replayed: boolean): number {
 export function RunPage({ runId }: { runId: string }) {
   const [version, setVersion] = useState(0);
   const [forkStep, setForkStep] = useState<Step | null>(null);
+  const [showTrials, setShowTrials] = useState(false);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const { data, error } = useAsync(
     () => Promise.all([getRun(runId, version > 0), listAllRuns(version > 0)]),
     [runId, version],
   );
+  const projectId = data?.[0].meta?.projectId;
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("atm-playground-run", { detail: { runId: projectId === PLAYGROUND ? runId : null } }));
+  }, [projectId, runId]);
   if (error) return <ErrorBox message={error} />;
   if (!data) return <Loading what="Loading run" />;
   const [detail, runs] = data;
@@ -41,7 +76,9 @@ export function RunPage({ runId }: { runId: string }) {
   const playable = canPlay(detail);
 
   // Evidence-based root cause (bisect rule): the EARLIEST step whose fork turns this failing run into a pass.
-  const forks: RunSummary[] = runs.filter((r) => r.parentRunId === run.runId && r.kind === "fork");
+  const allForks: RunSummary[] = runs.filter((r) => r.parentRunId === run.runId && r.kind === "fork");
+  const forks = allForks.filter((f) => showTrials || !(f.purpose ?? "").startsWith("bisect"));
+  const trialCount = allForks.length - allForks.filter((f) => !(f.purpose ?? "").startsWith("bisect")).length;
   const allPassingForks =
     verdict && verdict.passed === false
       ? forks
@@ -71,6 +108,13 @@ export function RunPage({ runId }: { runId: string }) {
           description={`${run.agentName ?? "agent"} · ${run.steps.length} steps · ${when(run.createdAt)} IST`}
           actions={
             <SpaceBetween direction="horizontal" size="xs">
+              <CopyToClipboard
+                variant="button"
+                textToCopy={window.location.href.split("?")[0]}
+                copyButtonText="Copy link"
+                copySuccessText="Link copied"
+                copyErrorText="Could not copy the link"
+              />
               {run.parentRunId && <Button href={`#/run/${run.parentRunId}`}>Open original</Button>}
               {run.parentRunId && (
                 <Button variant="primary" href={`#/diff/${run.parentRunId}/${run.runId}`}>
@@ -91,9 +135,19 @@ export function RunPage({ runId }: { runId: string }) {
     >
       <SpaceBetween size="l">
         {rootStep && (bisectRoot || fixingFork) && (
+          <div id="root-cause">
           <Alert
-            type="error"
-            header={bisectRoot ? `Root cause: step ${rootStep} (${bisectRoot.tool})` : `Root cause: step ${rootStep}`}
+            type="info"
+            header={
+              <SpaceBetween direction="horizontal" size="xs" alignItems="center">
+                <StatusIndicator type="error">Root cause</StatusIndicator>
+                <span>
+                  Step {rootStep}
+                  {bisectRoot ? ` (${bisectRoot.tool})` : ""}
+                </span>
+              </SpaceBetween>
+            }
+            action={<Button onClick={() => jumpTo(rootStep)}>Jump to step {rootStep}</Button>}
           >
             {bisectRoot ? (
               <>
@@ -103,7 +157,9 @@ export function RunPage({ runId }: { runId: string }) {
                 {bisectRoot.placeboTries ? (
                   <>
                     , while rerunning with the <b>same</b> data passes {bisectRoot.placeboPasses} of {bisectRoot.placeboTries}{" "}
-                    (Fisher's exact test, p = {bisectRoot.pValue?.toFixed(3)}). So it is the data, not luck
+                    (Fisher's exact test, p = {bisectRoot.pValue?.toFixed(3)}
+                    {(bisectRoot.pValue ?? 0) > 0.04 ? ", the smallest sample that can reach significance" : ""}). So it is the
+                    data, not luck
                   </>
                 ) : null}{" "}
                 ({bisectRoot.verdict}). The other steps' data was unchanged or made no difference.
@@ -127,6 +183,7 @@ export function RunPage({ runId }: { runId: string }) {
               </>
             )}
           </Alert>
+          </div>
         )}
 
         {bisect && !bisectRoot && (bisect.flaky?.length ?? 0) > 0 && (
@@ -144,7 +201,7 @@ export function RunPage({ runId }: { runId: string }) {
 
         {run.kind === "fork" && run.fork && (
           <Alert type="info" header={`Forked at step ${run.fork.at}`}>
-            Steps 1–{run.fork.at - 1} were replayed from the recording.{" "}
+            {run.fork.at === 1 ? "Nothing before it needed replaying." : run.fork.at === 2 ? "Step 1 was replayed from the recording." : `Steps 1–${run.fork.at - 1} were replayed from the recording.`}{" "}
             {run.fork.toolResult != null && <>Step {run.fork.at}'s tool result was replaced. </>}
             {run.fork.systemPrompt && <>The system prompt was changed from step {run.fork.at} on. </>}
             Everything after ran live against Bedrock; side effects were simulated.
@@ -180,14 +237,14 @@ export function RunPage({ runId }: { runId: string }) {
                 value: run.steps.filter((s) => s.type === "model" && s.origin === "replayed").length,
               },
               { label: "Original run", value: run.parentRunId ? <RunLink runId={run.parentRunId} /> : "—" },
-              { label: "Tokens used live", value: tokens(run.steps, false).toLocaleString("en-IN") },
-              { label: "Tokens served from recording", value: tokens(run.steps, true).toLocaleString("en-IN") },
+              { label: "Tokens used live", value: formatNumber(tokens(run.steps, false)) },
+              { label: "Tokens served from recording", value: formatNumber(tokens(run.steps, true)) },
             ]}
           />
         </Container>
 
         {run.input && (
-          <Container header={<Header variant="h2">Traveller's question</Header>}>
+          <Container header={<Header variant="h2">{INPUT_LABEL[run.agentName ?? ""] ?? "Input"}</Header>}>
             <Box variant="p" fontSize="heading-s">
               {run.input}
             </Box>
@@ -195,9 +252,29 @@ export function RunPage({ runId }: { runId: string }) {
         )}
 
         {verdict && (
+          <div id="checks">
           <Table
             variant="container"
-            header={<Header variant="h2" description="Plain Python rules over the recorded tool data. No AI judge.">Checks</Header>}
+            header={
+              <Header
+                variant="h2"
+                description={
+                  <>
+                    Plain Python rules over the recorded tool data. No AI judge.
+                    {CHECK_SOURCE[run.agentName ?? ""] && (
+                      <>
+                        {" "}
+                        <Link href={CHECK_SOURCE[run.agentName ?? ""]} external>
+                          Read the rules
+                        </Link>
+                      </>
+                    )}
+                  </>
+                }
+              >
+                Checks
+              </Header>
+            }
             items={verdict.checks}
             trackBy="name"
             columnDefinitions={[
@@ -219,6 +296,7 @@ export function RunPage({ runId }: { runId: string }) {
             ]}
             wrapLines
           />
+          </div>
         )}
 
         {bisect && (
@@ -244,33 +322,34 @@ export function RunPage({ runId }: { runId: string }) {
               {
                 id: "flips",
                 header: bisect.strategy === "remove" ? "Removed: PASS" : "Fresh data: PASS",
-                cell: (c) => {
-                  const proof = c.trials.find((t) => t.passed) ?? c.trials[0];
-                  return (
-                    <>
-                      {c.flips} of {c.trials.length}
-                      {proof && (
-                        <>
-                          {" "}
-                          · <RunLink runId={proof.runId}>view trial</RunLink>
-                        </>
-                      )}
-                    </>
-                  );
-                },
+                cell: (c) =>
+                  c.verdict === "data unchanged" ? (
+                    <Box color="text-body-secondary">
+                      Skipped: same data (<RunLink runId={c.trials[0].runId}>check</RunLink>)
+                    </Box>
+                  ) : (
+                    <SpaceBetween direction="horizontal" size="xs" alignItems="center">
+                      <span>
+                        {c.flips} of {c.trials.length}
+                      </span>
+                      <TrialDots trials={c.trials} />
+                    </SpaceBetween>
+                  ),
               },
               {
                 id: "control",
                 header: "Same data: PASS (control)",
-                cell: (c) => {
-                  if (!c.placebo || c.placebo.length === 0) return <Box color="text-body-secondary">—</Box>;
-                  const run = c.placebo[0];
-                  return (
-                    <>
-                      {c.placeboPasses ?? 0} of {c.placebo.length} · <RunLink runId={run.runId}>view rerun</RunLink>
-                    </>
-                  );
-                },
+                cell: (c) =>
+                  !c.placebo || c.placebo.length === 0 ? (
+                    <Box color="text-body-secondary">—</Box>
+                  ) : (
+                    <SpaceBetween direction="horizontal" size="xs" alignItems="center">
+                      <span>
+                        {c.placeboPasses ?? 0} of {c.placebo.length}
+                      </span>
+                      <TrialDots trials={c.placebo} />
+                    </SpaceBetween>
+                  ),
               },
               {
                 id: "p",
@@ -306,6 +385,7 @@ export function RunPage({ runId }: { runId: string }) {
           />
         )}
 
+        <div id="timeline">
         <Container
           header={
             <Header variant="h2" counter={`(${run.steps.length})`} description="Every model call and tool call, in order. Expand a step to see its exact data.">
@@ -339,6 +419,7 @@ export function RunPage({ runId }: { runId: string }) {
             })}
           </SpaceBetween>
         </Container>
+        </div>
 
         {run.finalAnswer && (
           <Container header={<Header variant="h2">Agent's final answer</Header>}>
@@ -346,16 +427,32 @@ export function RunPage({ runId }: { runId: string }) {
           </Container>
         )}
 
-        {forks.length > 0 && (
+        <ExportPanel detail={detail} />
+
+        {allForks.length > 0 && (
           <Table<RunSummary>
             variant="container"
-            header={<Header variant="h2" counter={`(${forks.length})`}>Forks of this run</Header>}
+            header={
+              <Header
+                variant="h2"
+                counter={`(${forks.length})`}
+                actions={
+                  trialCount > 0 ? (
+                    <Toggle checked={showTrials} onChange={({ detail: d }) => setShowTrials(d.checked)}>
+                      Show root-cause trials ({trialCount})
+                    </Toggle>
+                  ) : undefined
+                }
+              >
+                Forks of this run
+              </Header>
+            }
             items={forks}
             trackBy="runId"
             columnDefinitions={[
               { id: "run", header: "Fork", cell: (f) => <RunLink runId={f.runId} /> },
               { id: "kind", header: "Changed", cell: (f) => <KindBadge run={f} /> },
-              { id: "checks", header: "Checks", cell: (f) => <Verdict verdict={f.verdict} /> },
+              { id: "checks", header: "Checks", cell: (f) => <Verdict verdict={f.verdict} status={f.status} /> },
               {
                 id: "diff",
                 header: "",
@@ -366,6 +463,7 @@ export function RunPage({ runId }: { runId: string }) {
                 ),
               },
             ]}
+            empty={<Box textAlign="center">Only root-cause trials so far. Turn on the toggle to see them.</Box>}
           />
         )}
       </SpaceBetween>

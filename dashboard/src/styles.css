@@ -88,3 +88,72 @@
 .diff-cell {
   overflow-wrap: anywhere;
 }
+
+/* Root-cause trial dots: one per try, filled = PASS. */
+.trial-dots .dot {
+  font-size: 15px;
+  letter-spacing: 1px;
+}
+.trial-dots .dot-pass {
+  color: #037f0c;
+}
+.trial-dots .dot-fail {
+  color: #8d99a8;
+}
+
+/* Small arrays of objects inside a tool result. */
+.mini-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  margin-top: 2px;
+}
+.mini-table th,
+.mini-table td {
+  border: 1px solid rgba(127, 137, 160, 0.35);
+  padding: 3px 8px;
+  text-align: left;
+}
+.mini-table th {
+  font-weight: 700;
+}
+
+/* Word-level answer diff. */
+.answer-diff {
+  margin: 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.word-removed {
+  background: rgba(217, 21, 21, 0.14);
+  text-decoration: line-through;
+  text-decoration-color: rgba(217, 21, 21, 0.7);
+}
+.word-added {
+  background: rgba(3, 127, 12, 0.16);
+}
+
+.code-preview {
+  max-height: 60vh;
+  overflow: auto;
+}
+.pair-rejected {
+  border-color: rgba(217, 21, 21, 0.45);
+}
+.pair-chosen {
+  border-color: rgba(3, 127, 12, 0.5);
+}
+
+/* "Play the story" caption bar. */
+.tour-bar {
+  margin-bottom: 16px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  border-radius: 16px;
+}
+@media (min-width: 900px) {
+  .tour-bar {
+    position: sticky;
+    top: 56px;
+    z-index: 900;
+  }
+}

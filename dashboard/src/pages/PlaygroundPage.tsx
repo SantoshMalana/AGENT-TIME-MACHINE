@@ -12,7 +12,8 @@ import SpaceBetween from "@cloudscape-design/components/space-between";
 import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
 import Textarea from "@cloudscape-design/components/textarea";
-import { PLAYGROUND, PLAY_ENABLED, listRuns, play, type RunSummary } from "../api";
+import { PLAYGROUND, PLAY_ENABLED, getQuota, listRuns, play, type RunSummary } from "../api";
+import { tourHref } from "../tour";
 import { ErrorBox, KindBadge, Loading, RunLink, Verdict, useAsync } from "../components";
 import fixtures from "../demo-fixtures.json";
 import { oneLine, when } from "../format";
@@ -49,6 +50,7 @@ export function PlaygroundPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { data, error: listError } = useAsync(() => listRuns(true, PLAYGROUND), []);
+  const { data: quota } = useAsync(() => getQuota(), []);
   const mine = useMemo(() => new Set(myRuns().map((r) => r.runId)), []);
   const originals = (data ?? []).filter((r) => r.kind === "record").slice(0, 20);
 
@@ -81,6 +83,7 @@ export function PlaygroundPage() {
       header={
         <Header
           variant="h1"
+          actions={<Button href={tourHref(0)}>Play the story first (no waiting)</Button>}
           description="Ask the Fog Mode agent a question. It runs for real on AWS Lambda and Amazon Bedrock, under Agent Time Machine. Then rewind it, change one step, and find the root cause yourself."
         >
           Try it yourself
@@ -108,9 +111,16 @@ export function PlaygroundPage() {
 
         <Form
           actions={
-            <Button variant="primary" onClick={ask} loading={busy} disabled={invalid || busy}>
-              Ask the agent
-            </Button>
+            <SpaceBetween direction="horizontal" size="s" alignItems="center">
+              {quota && (
+                <Box color={quota.visitorLeft > 0 ? "text-body-secondary" : "text-status-error"}>
+                  {quota.visitorLeft} of {quota.visitorLimit} runs left today
+                </Box>
+              )}
+              <Button variant="primary" onClick={ask} loading={busy} disabled={invalid || busy || quota?.visitorLeft === 0}>
+                Ask the agent
+              </Button>
+            </SpaceBetween>
           }
           errorText={error ?? undefined}
         >

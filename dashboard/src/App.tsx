@@ -12,6 +12,8 @@ import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { RunPage } from "./pages/RunPage";
 import { RunsPage } from "./pages/RunsPage";
 import { shortId } from "./format";
+import { TourBar } from "./TourBar";
+import { tourHref } from "./tour";
 
 const REPO = "https://github.com/SantoshMalana/AGENT-TIME-MACHINE";
 const LOGO =
@@ -43,8 +45,14 @@ function loadMode(): Mode {
 
 type Page = "runs" | "run" | "diff" | "playground" | "missing";
 
+function tourStep(hash: string): number | null {
+  const query = hash.split("?")[1] ?? "";
+  const step = Number(new URLSearchParams(query).get("tour"));
+  return Number.isFinite(step) && step > 0 ? step : null;
+}
+
 function parse(hash: string): { page: Page; a?: string; b?: string } {
-  const path = hash.replace(/^#/, "") || "/";
+  const path = hash.replace(/^#/, "").split("?")[0] || "/";
   if (path === "/playground") return { page: "playground" };
   const run = path.match(/^\/run\/([^/]+)$/);
   if (run) return { page: "run", a: decodeURIComponent(run[1]) };
@@ -66,6 +74,14 @@ export function App() {
   const hash = useHash();
   const route = parse(hash);
   const [mode, setMode] = useState<Mode>(loadMode);
+  const tour = tourStep(hash);
+  // A run page tells us when the run belongs to the playground, for the breadcrumb.
+  const [playgroundRun, setPlaygroundRun] = useState<string | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setPlaygroundRun((e as CustomEvent<{ runId: string | null }>).detail.runId);
+    window.addEventListener("atm-playground-run", on);
+    return () => window.removeEventListener("atm-playground-run", on);
+  }, []);
 
   useEffect(() => {
     document.title = titleFor(route);
@@ -80,10 +96,10 @@ export function App() {
     }
   }, [mode]);
 
-  const crumbs =
-    route.page === "playground"
-      ? [{ text: "Agent Time Machine", href: "#/" }, { text: "Try it yourself", href: "#/playground" }]
-      : [{ text: "Agent Time Machine", href: "#/" }, { text: "Runs", href: "#/" }];
+  const inPlayground = route.page === "playground" || (route.page === "run" && playgroundRun === route.a);
+  const crumbs = inPlayground
+    ? [{ text: "Agent Time Machine", href: "#/" }, { text: "Try it yourself", href: "#/playground" }]
+    : [{ text: "Agent Time Machine", href: "#/" }, { text: "Runs", href: "#/" }];
   if (route.page === "run" && route.a) crumbs.push({ text: `Run ${shortId(route.a)}`, href: hash });
   if (route.page === "diff" && route.a && route.b) {
     crumbs.push({ text: `Compare ${shortId(route.a)} vs ${shortId(route.b)}`, href: hash });
@@ -123,9 +139,10 @@ export function App() {
         navigation={
           <SideNavigation
             header={{ href: "#/", text: "Agent Time Machine" }}
-            activeHref={route.page === "runs" ? "#/" : hash}
+            activeHref={route.page === "runs" ? "#/" : hash.split("?")[0]}
             items={[
               { type: "link", text: "Runs", href: "#/" },
+              { type: "link", text: "Play the story (2 min)", href: tourHref(0) },
               ...(PLAY_ENABLED ? [{ type: "link" as const, text: "Try it yourself", href: "#/playground" }] : []),
               { type: "divider" },
               {
@@ -143,7 +160,9 @@ export function App() {
           />
         }
         content={
-          route.page === "run" && route.a ? (
+          <>
+            {tour && route.page !== "missing" && <TourBar step={tour} />}
+            {route.page === "run" && route.a ? (
             <RunPage runId={route.a} />
           ) : route.page === "playground" ? (
             <PlaygroundPage />
@@ -155,7 +174,8 @@ export function App() {
             <DiffPage a={route.a} b={route.b} />
           ) : (
             <RunsPage />
-          )
+          )}
+          </>
         }
       />
     </>

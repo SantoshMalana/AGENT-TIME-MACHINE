@@ -117,6 +117,7 @@ export interface RunMeta {
   projectId?: string;
   bisectStatus?: "running" | "done" | "failed" | "nothing" | null;
   bisectError?: string | null;
+  bisectProgress?: string | null;
 }
 
 export interface RunDetail {
@@ -260,6 +261,22 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   // New runs exist now: the next listing must not come from the cache.
   runsCache.clear();
   return data as T;
+}
+
+export interface Quota {
+  visitorLeft: number;
+  dailyLeft: number;
+  visitorLimit: number;
+  costs: Record<string, number>;
+}
+
+export async function getQuota(): Promise<Quota | null> {
+  try {
+    const res = await fetch(`${API_URL}/v1/play/quota`);
+    return res.ok ? ((await res.json()) as Quota) : null;
+  } catch {
+    return null;
+  }
 }
 
 export const play = {

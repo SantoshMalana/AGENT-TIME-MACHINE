@@ -8,8 +8,10 @@ import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import Table from "@cloudscape-design/components/table";
 import { getDiff, getRun, type DiffResult, type DiffRow, type RunDetail } from "../api";
 import { useEffect, useState } from "react";
+import CopyToClipboard from "@cloudscape-design/components/copy-to-clipboard";
 import { ErrorBox, KindBadge, Loading, RunLink, StepKind, Verdict, runVerdict, stepLine, useAsync } from "../components";
-import { Markdown, shortId } from "../format";
+import { shortId } from "../format";
+import { wordDiff } from "../wordDiff";
 
 const KIND_WORD = { record: "original", replay: "replay", fork: "fork" } as const;
 
@@ -71,6 +73,47 @@ function Change({ row }: { row: DiffRow }) {
   );
 }
 
+function FailingRules({ detail }: { detail: RunDetail }) {
+  const failing = (detail.run.verdict?.checks ?? []).filter((c) => c.passed === false).map((c) => c.name);
+  if (failing.length === 0) return null;
+  return (
+    <Box variant="small" display="block" color="text-status-error">
+      failed: {failing.join(", ")}
+    </Box>
+  );
+}
+
+function strip(text: string | null | undefined): string {
+  return (text ?? "").replace(/<thinking>[\s\S]*?<\/thinking>/g, "").replace(/\*\*/g, "").trim();
+}
+
+/** Both answers with the words that changed highlighted: struck out in A, marked in B. */
+function AnswerDiff({ a, b }: { a: RunDetail; b: RunDetail }) {
+  const parts = wordDiff(strip(a.run.finalAnswer), strip(b.run.finalAnswer));
+  return (
+    <ColumnLayout columns={2}>
+      <Container header={<Header variant="h2" description={<><Verdict verdict={runVerdict(a.run)} /> <FailingRules detail={a} /></>}>A · final answer</Header>}>
+        <p className="answer-diff">
+          {parts.filter((p) => p.kind !== "added").map((p, i) => (
+            <span key={i} className={p.kind === "removed" ? "word-removed" : undefined}>
+              {p.text}
+            </span>
+          ))}
+        </p>
+      </Container>
+      <Container header={<Header variant="h2" description={<><Verdict verdict={runVerdict(b.run)} /> <FailingRules detail={b} /></>}>B · final answer</Header>}>
+        <p className="answer-diff">
+          {parts.filter((p) => p.kind !== "removed").map((p, i) => (
+            <span key={i} className={p.kind === "added" ? "word-added" : undefined}>
+              {p.text}
+            </span>
+          ))}
+        </p>
+      </Container>
+    </ColumnLayout>
+  );
+}
+
 function Summary({ label, ok, text }: { label: string; ok: boolean; text: string }) {
   return (
     <div>
@@ -103,6 +146,15 @@ function DiffView({ a, b, data }: { a: string; b: string; data: [DiffResult, Run
               Steps are aligned like a git diff, on what each model call decided.
             </>
           }
+          actions={
+            <CopyToClipboard
+              variant="button"
+              textToCopy={window.location.href.split("?")[0]}
+              copyButtonText="Copy link"
+              copySuccessText="Link copied"
+              copyErrorText="Could not copy the link"
+            />
+          }
         >
           Where the runs split
         </Header>
@@ -121,12 +173,14 @@ function DiffView({ a, b, data }: { a: string; b: string; data: [DiffResult, Run
             <div>
               <Box variant="awsui-key-label">Checks</Box>
               <SpaceBetween direction="horizontal" size="s">
-                <span>
+                <div>
                   A: <Verdict verdict={runVerdict(da.run)} />
-                </span>
-                <span>
+                  <FailingRules detail={da} />
+                </div>
+                <div>
                   B: <Verdict verdict={runVerdict(db.run)} />
-                </span>
+                  <FailingRules detail={db} />
+                </div>
               </SpaceBetween>
             </div>
           </ColumnLayout>
@@ -183,14 +237,9 @@ function DiffView({ a, b, data }: { a: string; b: string; data: [DiffResult, Run
           />
         )}
 
-        <ColumnLayout columns={2}>
-          <Container header={<Header variant="h2" description={<Verdict verdict={runVerdict(da.run)} />}>A · final answer</Header>}>
-            <Markdown text={da.run.finalAnswer} />
-          </Container>
-          <Container header={<Header variant="h2" description={<Verdict verdict={runVerdict(db.run)} />}>B · final answer</Header>}>
-            <Markdown text={db.run.finalAnswer} />
-          </Container>
-        </ColumnLayout>
+        <div id="answers">
+          <AnswerDiff a={da} b={db} />
+        </div>
       </SpaceBetween>
     </ContentLayout>
   );

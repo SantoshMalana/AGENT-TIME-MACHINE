@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Alert from "@cloudscape-design/components/alert";
+import Button from "@cloudscape-design/components/button";
 import Badge, { type BadgeProps } from "@cloudscape-design/components/badge";
 import Box from "@cloudscape-design/components/box";
 import ExpandableSection from "@cloudscape-design/components/expandable-section";
@@ -36,11 +37,34 @@ export function Loading({ what = "Loading" }: { what?: string }) {
 }
 
 export function ErrorBox({ message }: { message: string }) {
+  const missing = /doesn't exist|not found|expired/i.test(message);
   return (
-    <Alert type="error" header="Could not load data">
-      {message}
+    <Alert
+      type={missing ? "warning" : "error"}
+      header={missing ? "Run not found" : "Could not load data"}
+      action={<Button href="#/">Go to runs</Button>}
+    >
+      {missing ? "This run doesn't exist or has expired (runs are kept for 180 days)." : message}
     </Alert>
   );
+}
+
+/** True on phone-width screens (matches Cloudscape's small breakpoint). */
+export function useNarrow(maxWidth = 688): boolean {
+  const query = `(max-width: ${maxWidth}px)`;
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(query).matches ?? false);
+  useEffect(() => {
+    const mq = window.matchMedia?.(query);
+    if (!mq) return;
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [query]);
+  return narrow;
+}
+
+export function formatNumber(n: number): string {
+  return n.toLocaleString("en-US");
 }
 
 export function KindBadge({ run }: { run: Pick<RunSummary, "kind" | "forkStep" | "purpose"> }) {
@@ -66,7 +90,8 @@ export function runVerdict(run: { verdict?: { passed: boolean | null } | null })
   return run.verdict.passed ?? "n/a";
 }
 
-export function Verdict({ verdict }: { verdict: VerdictValue }) {
+export function Verdict({ verdict, status }: { verdict: VerdictValue; status?: string }) {
+  if (status === "unchanged") return <StatusIndicator type="stopped">Data unchanged</StatusIndicator>;
   if (verdict === "n/a") return <StatusIndicator type="stopped">Not applicable</StatusIndicator>;
   if (verdict === null || verdict === undefined) return <StatusIndicator type="stopped">Not checked</StatusIndicator>;
   return verdict ? <StatusIndicator type="success">Passed</StatusIndicator> : <StatusIndicator type="error">Failed</StatusIndicator>;
@@ -109,7 +134,35 @@ export function stepLine(detail: RunDetail, step: Step): { title: string; previe
   return { title: stepTitle(step), preview: summarize(toolResult(detail, step), 140) };
 }
 
+function MiniTable({ rows }: { rows: Record<string, unknown>[] }) {
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  return (
+    <table className="mini-table">
+      <thead>
+        <tr>
+          {keys.map((k) => (
+            <th key={k}>{k}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={i}>
+            {keys.map((k) => (
+              <td key={k}>{readable(r[k])}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const isRowList = (v: unknown): v is Record<string, unknown>[] =>
+  Array.isArray(v) && v.length > 0 && v.length <= 20 && v.every((x) => x && typeof x === "object" && !Array.isArray(x));
+
 function Fields({ value }: { value: unknown }) {
+  if (isRowList(value)) return <MiniTable rows={value} />;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return <Box>{readable(value)}</Box>;
   }
@@ -118,7 +171,15 @@ function Fields({ value }: { value: unknown }) {
       columns={3}
       items={Object.entries(value as Record<string, unknown>).map(([k, v]) => ({
         label: k,
-        value: v === "" || v === null ? <span className="empty-value">{readable(v)}</span> : readable(v),
+        value: isRowList(v) ? (
+          <MiniTable rows={v} />
+        ) : Array.isArray(v) && v.length === 0 ? (
+          <span className="empty-value">(none)</span>
+        ) : v === "" || v === null ? (
+          <span className="empty-value">{readable(v)}</span>
+        ) : (
+          readable(v)
+        ),
       }))}
     />
   );
@@ -140,8 +201,9 @@ export function StepSection({
   const isModel = step.type === "model";
   const msg = isModel ? modelMessage(detail, step) : null;
   const result = isModel ? null : toolResult(detail, step);
+  const modelId: string | undefined = isModel ? detail.blobs[step.requestBlob]?.model?.model_id : undefined;
   return (
-    <div className={`step ${isModel ? "step-model" : "step-tool"} ${tone ? `tone-${tone}` : ""}`}>
+    <div id={`step-${step.n}`} className={`step ${isModel ? "step-model" : "step-tool"} ${tone ? `tone-${tone}` : ""}`}>
       <ExpandableSection
         variant="container"
         defaultExpanded={!isModel || tone != null}
@@ -159,6 +221,12 @@ export function StepSection({
       >
         {isModel && msg ? (
           <SpaceBetween size="s">
+            {modelId && (
+              <Box variant="small" color="text-body-secondary">
+                Model: <Box variant="code">{modelId}</Box>
+                {step.origin === "replayed" ? " · served from the recording, not called" : ""}
+              </Box>
+            )}
             {msg.text && <Markdown text={msg.text} />}
             {msg.calls.length > 0 && (
               <div>
