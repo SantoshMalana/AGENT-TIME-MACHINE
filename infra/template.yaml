@@ -1,0 +1,152 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Agent Time Machine - cloud side. Runs are uploaded to a private S3 bucket through presigned
+  URLs; an S3 event triggers the indexer Lambda, which writes Run and Step items to DynamoDB;
+  an HTTP API serves the dashboard. Payloads are scrubbed on the developer's machine before upload.
+
+Parameters:
+  ApiKeyHash:
+    Type: String
+    MinLength: 64
+    MaxLength: 64
+    AllowedPattern: "[0-9a-f]{64}"
+    Description: SHA-256 of the API key from `atm cloud keygen`. The key itself never reaches AWS.
+  PublicProject:
+    Type: String
+    Default: demo
+    AllowedPattern: "[a-z0-9][a-z0-9-]{0,39}"
+    Description: Project anyone can read (the dashboard ships no key). Put only scrubbed demo runs in it.
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 20
+    CodeUri: ../src/
+    Environment:
+      Variables:
+        ATM_BUCKET: !Sub "atm-data-${AWS::AccountId}-${AWS::Region}"
+        ATM_TABLE: !Ref RunsTable
+        ATM_PUBLIC_PROJECT: !Ref PublicProject
+        ATM_API_KEY_HASH: !Ref ApiKeyHash
+
+Resources:
+  # ---- storage ---------------------------------------------------------------------------
+  DataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      # Fixed name (not !Ref) so the Lambda policies and the S3 event do not form a cycle.
+      BucketName: !Sub "atm-data-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-bundles
+            Status: Enabled
+            Prefix: bundles/
+            ExpirationInDays: 180
+
+  RunsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "atm-main-${AWS::StackName}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection:
+            ProjectionType: ALL
+
+  # ---- compute ---------------------------------------------------------------------------
+  IndexerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: atm.aws.indexer.handler
+      Description: Turns an uploaded run bundle into Run + Step items (idempotent).
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Sub "atm-data-${AWS::AccountId}-${AWS::Region}"
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RunsTable
+      Events:
+        BundleUploaded:
+          Type: S3
+          Properties:
+            Bucket: !Ref DataBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - { Name: prefix, Value: bundles/ }
+                  - { Name: suffix, Value: .json }
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: atm.aws.api.handler
+      Description: Push (presigned uploads), list runs, run detail and diff.
+      Policies:
+        # Read payloads, and sign PUT URLs for uploads (the URL carries this role's permission).
+        - S3CrudPolicy:
+            BucketName: !Sub "atm-data-${AWS::AccountId}-${AWS::Region}"
+        - DynamoDBReadPolicy:
+            TableName: !Ref RunsTable
+      Events:
+        Push:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/runs, Method: POST }
+        ListRuns:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: "/v1/projects/{projectId}/runs", Method: GET }
+        GetRun:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: "/v1/runs/{runId}", Method: GET }
+        Diff:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/diff, Method: GET }
+        Health:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /v1/health, Method: GET }
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type, x-atm-key]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for `atm cloud login --api` and the dashboard
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  BucketName:
+    Value: !Ref DataBucket
+  TableName:
+    Value: !Ref RunsTable
