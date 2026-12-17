@@ -15,8 +15,8 @@ FIX = str(ROOT / "examples" / "fog_mode" / "fixes" / "real_status_12056.json")
 CHECKS = str(ROOT / "examples" / "fog_mode" / "checks.py")
 
 
-def atm(store: Path, *args: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "COLUMNS": "160", "PYTHONIOENCODING": "utf-8"}
+def atm(store: Path, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "COLUMNS": "160", "PYTHONIOENCODING": "utf-8", **(extra_env or {})}
     return subprocess.run(
         [sys.executable, "-m", "atm.cli", "--dir", str(store), *args],
         capture_output=True,
@@ -71,9 +71,10 @@ def test_full_story_through_the_cli(store):
 def test_bisect_through_the_cli(store):
     assert atm(store, "record", "--", "python", BOT).returncode == 0
     source = last_run_id(store)
-    r = atm(store, "bisect", source, "--checks", CHECKS)
+    r = atm(store, "bisect", source, "--checks", CHECKS, "--all", extra_env={"FOG_FEED": "recovered"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "Root cause: step 2 (get_train_status)" in r.stdout
+    assert r.stdout.count("data unchanged") >= 2  # steps 4 and 6 return identical data
     assert "Traceback" not in r.stdout + r.stderr
 
 

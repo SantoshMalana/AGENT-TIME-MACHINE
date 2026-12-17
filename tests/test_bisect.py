@@ -1,14 +1,17 @@
-"""atm bisect: find the step whose data caused the failure, by removing it and re-checking."""
+"""atm bisect: find the step whose data caused the failure, by changing only that step and re-checking."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+from strands.types.exceptions import EventLoopException
 
-from atm import ForkSpec, RunStore
+from atm import ForkSpec, RefreshUnchanged, RunStore, TimeMachine
 from atm.bisect import ABLATED_RESULT, NothingToBisect, bisect_run, candidate_steps
 from atm.checks import load_checks
+from examples.fog_mode import bot
+from tests.fake_model import ScriptedModel
 from tests.test_fork_diff import AFTER_FORK_SCRIPT, REAL_STATUS, fork_bot
 from tests.test_record_replay import run_bot
 
@@ -23,16 +26,30 @@ def store(tmp_path):
     return RunStore(tmp_path / ".atm")
 
 
+def run_fork(store, source_id, spec: ForkSpec, answer: str):
+    """Run one fork with a scripted live answer; returns the fork run even if it stopped early."""
+    agent = bot.build_agent(model=ScriptedModel([{"text": answer}]))
+    machine = TimeMachine(store, mode="fork", source_run=source_id, fork=spec, read_only=bot.READ_ONLY_TOOLS)
+    machine.install(agent)
+    try:
+        agent(bot.DEFAULT_QUESTION)
+    except (RefreshUnchanged, EventLoopException):  # Strands wraps it when raised after a tool cycle
+        assert machine.run["status"] == "unchanged"
+    finally:
+        machine.finish()
+    return machine.run
+
+
 def scripted_runner(store, source_id, outcomes):
-    """Fork runner whose live answer after the fork depends on which step was removed."""
+    """Fork runner whose live answer depends on which step was changed (cycling through outcomes)."""
     tries: dict[int, int] = {}
 
-    def run(step, result):
+    def run(step, change):
         i = tries.get(step, 0)
         tries[step] = i + 1
         answers = outcomes.get(step, [STILL_WRONG])
-        fork, _ = fork_bot(store, source_id, ForkSpec(at=step, tool_result=result), [{"text": answers[i % len(answers)]}])
-        return fork
+        spec = ForkSpec(at=step, refresh=bool(change.get("refresh")), tool_result=change.get("toolResult"))
+        return run_fork(store, source_id, spec, answers[i % len(answers)])
 
     return run
 
@@ -43,41 +60,61 @@ def test_candidates_are_read_only_tool_results(store):
     assert steps == [(2, "get_train_status"), (4, "get_train_status"), (6, "get_transfer_time")]  # send_alert excluded
 
 
-def test_finds_step_2_and_stops_early(store):
-    source, _, _ = run_bot(store, "record")
-    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}))
-    assert report["rootCause"] == {"step": 2, "tool": "get_train_status", "verdict": "confirmed", "flips": 1, "tries": 1}
-    assert report["untested"] == [4, 6]
-    fork = store.load_run(report["candidates"][0]["trials"][0]["runId"])
-    assert fork["purpose"] == "bisect" and fork["verdict"]["passed"] is True
-    assert fork["steps"][1]["origin"] == "overridden"
-    assert "no reliable data" in str(store.get_blob(fork["steps"][1]["resultBlob"]))
-    saved = store.load_run(source["runId"])
-    assert saved["bisect"]["rootCause"]["step"] == 2 and saved["verdict"]["passed"] is False
+# ---- refresh (default) -------------------------------------------------------------------------
 
 
-def test_all_steps_with_repeats(store):
-    source, _, _ = run_bot(store, "record")
+def test_refresh_finds_step_2_when_the_feed_recovers(store, monkeypatch):
+    source, _, _ = run_bot(store, "record")  # recorded during the fog outage
+    monkeypatch.setenv("FOG_FEED", "recovered")  # the feed is back
     report = bisect_run(
         store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), repeats=2, stop_at_first=False
     )
     verdicts = {c["step"]: c["verdict"] for c in report["candidates"]}
-    assert verdicts == {2: "confirmed", 4: "no effect", 6: "no effect"}
-    assert report["rootCause"]["step"] == 2 and report["untested"] == []
+    assert verdicts == {2: "confirmed", 4: "data unchanged", 6: "data unchanged"}
+    assert report["rootCause"]["step"] == 2 and report["strategy"] == "refresh"
+    assert report["inconclusive"] is None
+    # unchanged steps stopped after one try, before any model call
+    unchanged = store.load_run(report["candidates"][1]["trials"][0]["runId"])
+    assert unchanged["status"] == "unchanged" and len(report["candidates"][1]["trials"]) == 1
+    assert all(s["type"] != "model" or s["origin"] == "replayed" for s in unchanged["steps"])
+    # the refreshed step carries today's data
+    proof = store.load_run(report["candidates"][0]["trials"][0]["runId"])
+    assert proof["steps"][1]["origin"] == "refreshed" and "95" in str(store.get_blob(proof["steps"][1]["resultBlob"]))
 
 
-def test_mixed_results_are_probable_not_confirmed(store):
-    source, _, _ = run_bot(store, "record")
-    runner = scripted_runner(store, source["runId"], {2: [SAFE, SAFE, STILL_WRONG]})
-    report = bisect_run(store, source, CHECKS, runner, repeats=3)
-    assert report["rootCause"]["verdict"] == "probable" and report["rootCause"]["flips"] == 2
-
-
-def test_no_single_step_explains_it(store):
-    source, _, _ = run_bot(store, "record")
-    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {}))
+def test_refresh_with_no_change_anywhere_finds_nothing(store):
+    source, _, _ = run_bot(store, "record")  # feed still in outage: every re-fetch returns the same data
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), stop_at_first=False)
+    assert all(c["verdict"] == "data unchanged" for c in report["candidates"])
     assert report["rootCause"] is None
-    assert all(c["verdict"] == "no effect" for c in report["candidates"])
+
+
+# ---- remove, with the specificity control ------------------------------------------------------
+
+
+def test_remove_is_inconclusive_when_every_step_flips(store):
+    """Real Nova turns cautious whenever any data is missing; that must not be called a root cause."""
+    source, _, _ = run_bot(store, "record")
+    outcomes = {2: [SAFE], 4: [SAFE], 6: [SAFE]}
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], outcomes), strategy="remove")
+    assert report["rootCause"] is None and report["inconclusive"]
+    assert [c["verdict"] for c in report["candidates"]] == ["confirmed"] * 3
+
+
+def test_remove_names_a_cause_when_only_one_step_flips(store):
+    source, _, _ = run_bot(store, "record")
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), strategy="remove")
+    assert report["rootCause"]["step"] == 2 and report["inconclusive"] is None
+    assert report["untested"] == []  # remove always tests every step
+    trial = store.load_run(report["candidates"][0]["trials"][0]["runId"])
+    assert "no reliable data" in str(store.get_blob(trial["steps"][1]["resultBlob"]))
+
+
+def test_mixed_results_are_probable_not_confirmed(store, monkeypatch):
+    source, _, _ = run_bot(store, "record")
+    monkeypatch.setenv("FOG_FEED", "recovered")
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE, SAFE, STILL_WRONG]}), repeats=3)
+    assert report["rootCause"]["verdict"] == "probable" and report["rootCause"]["flips"] == 2
 
 
 def test_a_passing_run_has_nothing_to_bisect(store):
@@ -85,6 +122,14 @@ def test_a_passing_run_has_nothing_to_bisect(store):
     fixed, _ = fork_bot(store, source["runId"], ForkSpec(at=2, tool_result=REAL_STATUS), AFTER_FORK_SCRIPT)
     with pytest.raises(NothingToBisect):
         bisect_run(store, fixed, CHECKS, scripted_runner(store, fixed["runId"], {}))
+
+
+def test_refresh_fork_validation(store):
+    source, _, _ = run_bot(store, "record")
+    with pytest.raises(ValueError, match="refreshing needs a tool step"):
+        TimeMachine(store, mode="fork", source_run=source["runId"], fork=ForkSpec(at=1, refresh=True))
+    with pytest.raises(ValueError, match="not both"):
+        TimeMachine(store, mode="fork", source_run=source["runId"], fork=ForkSpec(at=2, refresh=True, tool_result={"x": 1}))
 
 
 def test_ablated_result_does_not_hint_at_the_test():
