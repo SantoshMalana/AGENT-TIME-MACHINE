@@ -94,7 +94,7 @@ def test_bisect_refresh_finds_step_2_offline(store, monkeypatch):
         spec = ForkSpec(at=step, refresh=bool(change.get("refresh")), tool_result=change.get("toolResult"))
         return run_agent(store, factory(), mode="fork", source=source["runId"], fork=spec, read_only=fog.READ_ONLY_TOOLS)
 
-    report = bisect_run(store, source, CHECKS, runner, repeats=2, stop_at_first=False)
+    report = bisect_run(store, source, CHECKS, runner, repeats=3, stop_at_first=False)
     assert {c["step"]: c["verdict"] for c in report["candidates"]} == {2: "confirmed", 3: "data unchanged", 5: "data unchanged"}
 
 

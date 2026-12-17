@@ -18,7 +18,11 @@ from tests.test_record_replay import SCRIPT  # noqa: E402
 if __name__ == "__main__":
     import os
 
-    script = AFTER_FORK_SCRIPT if os.environ.get("ATM_MODE") == "fork" else SCRIPT
+    script = SCRIPT
+    if os.environ.get("ATM_MODE") == "fork":
+        # A control rerun (bisect's placebo) gets the ORIGINAL data back, so the scripted model
+        # makes the original mistake again; any real change gets the corrected answer.
+        script = SCRIPT[1:] if os.environ.get("ATM_FORK_TOOL_RESULT") else AFTER_FORK_SCRIPT
     agent = bot.build_agent(model=ScriptedModel(script))
     TimeMachine.attach(agent, read_only=bot.READ_ONLY_TOOLS, name="fog-mode")
     print(bot.clean_answer(str(agent(bot.DEFAULT_QUESTION))))

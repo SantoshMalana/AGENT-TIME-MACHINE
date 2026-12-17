@@ -99,7 +99,9 @@ def test_find_root_cause_points_at_step_2(play):
     # every trial is public and labelled as a bisect trial
     _, listing = http("GET", "/v1/projects/playground/runs")
     trials = [r for r in listing["items"] if r.get("purpose") == "bisect"]
-    assert len(trials) == 3
+    controls = [r for r in listing["items"] if r.get("purpose") == "bisect-control"]
+    assert len(trials) == 5 and len(controls) == 3  # step 2 x3 + two unchanged steps; 3 control reruns
+    assert report["rootCause"]["pValue"] == 0.05 and report["rootCause"]["placeboPasses"] == 0
 
 
 def test_bisect_refuses_a_passing_run_and_non_playground_runs(play, monkeypatch):

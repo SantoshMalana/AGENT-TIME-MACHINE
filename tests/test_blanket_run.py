@@ -102,9 +102,10 @@ def test_bisect_names_the_dispatch_log(env, monkeypatch):
     monkeypatch.setenv("BLANKET_FEED", "recovered")
 
     def runner(step, change):
-        return go(mode="fork", source=source["runId"], fork=ForkSpec(at=step, refresh=bool(change.get("refresh"))))
+        spec = ForkSpec(at=step, refresh=bool(change.get("refresh")), tool_result=change.get("toolResult"))
+        return go(mode="fork", source=source["runId"], fork=spec)
 
-    report = bisect_run(store, source, CHECKS, runner, repeats=1, stop_at_first=False)
+    report = bisect_run(store, source, CHECKS, runner, repeats=3, stop_at_first=False)
     assert {c["step"]: c["verdict"] for c in report["candidates"]} == {2: "data unchanged", 3: "data unchanged", 4: "confirmed"}
     assert report["rootCause"]["tool"] == "get_dispatch_log"
 

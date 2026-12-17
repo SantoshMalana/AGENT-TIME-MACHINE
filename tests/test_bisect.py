@@ -40,14 +40,20 @@ def run_fork(store, source_id, spec: ForkSpec, answer: str):
     return machine.run
 
 
-def scripted_runner(store, source_id, outcomes):
-    """Fork runner whose live answer depends on which step was changed (cycling through outcomes)."""
-    tries: dict[int, int] = {}
+def scripted_runner(store, source_id, outcomes, control=None):
+    """Fork runner whose live answer depends on which step was changed (cycling through outcomes).
+
+    Control reruns (the step's ORIGINAL data) answer from `control` (default: still wrong), so a
+    scripted "fix" only counts when it beats the control group.
+    """
+    tries: dict[object, int] = {}
 
     def run(step, change):
-        i = tries.get(step, 0)
-        tries[step] = i + 1
-        answers = outcomes.get(step, [STILL_WRONG])
+        is_control = change.get("toolResult") is not None and change["toolResult"] is not ABLATED_RESULT
+        key = ("control", step) if is_control else step
+        i = tries.get(key, 0)
+        tries[key] = i + 1
+        answers = (control or {}).get(step, [STILL_WRONG]) if is_control else outcomes.get(step, [STILL_WRONG])
         spec = ForkSpec(at=step, refresh=bool(change.get("refresh")), tool_result=change.get("toolResult"))
         return run_fork(store, source_id, spec, answers[i % len(answers)])
 
@@ -67,11 +73,20 @@ def test_refresh_finds_step_2_when_the_feed_recovers(store, monkeypatch):
     source, _, _ = run_bot(store, "record")  # recorded during the fog outage
     monkeypatch.setenv("FOG_FEED", "recovered")  # the feed is back
     report = bisect_run(
-        store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), repeats=2, stop_at_first=False
+        store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), repeats=3, stop_at_first=False
     )
     verdicts = {c["step"]: c["verdict"] for c in report["candidates"]}
     assert verdicts == {2: "confirmed", 4: "data unchanged", 6: "data unchanged"}
     assert report["rootCause"]["step"] == 2 and report["strategy"] == "refresh"
+    # the control group: same data rerun 3 times, never passes; 3/3 vs 0/3 is p = 0.05
+    root = report["rootCause"]
+    assert (root["flips"], root["tries"], root["placeboPasses"], root["placeboTries"]) == (3, 3, 0, 3)
+    assert root["pValue"] == 0.05
+    control = store.load_run(report["candidates"][0]["placebo"][0]["runId"])
+    assert control["purpose"] == "bisect-control" and control["steps"][1]["origin"] == "overridden"
+    original = store.load_run(source["runId"])
+    assert store.get_blob(control["steps"][1]["resultBlob"])["content"] == store.get_blob(original["steps"][1]["resultBlob"])["content"]
+    assert "placebo" not in report["candidates"][1]  # unchanged data needs no control
     assert report["inconclusive"] is None
     # unchanged steps stopped after one try, before any model call
     unchanged = store.load_run(report["candidates"][1]["trials"][0]["runId"])
@@ -96,7 +111,7 @@ def test_remove_is_inconclusive_when_every_step_flips(store):
     """Real Nova turns cautious whenever any data is missing; that must not be called a root cause."""
     source, _, _ = run_bot(store, "record")
     outcomes = {2: [SAFE], 4: [SAFE], 6: [SAFE]}
-    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], outcomes), strategy="remove")
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], outcomes), strategy="remove", repeats=3)
     assert report["rootCause"] is None and report["inconclusive"]
     assert [c["verdict"] for c in report["candidates"]] == ["confirmed"] * 3
 
@@ -115,6 +130,41 @@ def test_mixed_results_are_probable_not_confirmed(store, monkeypatch):
     monkeypatch.setenv("FOG_FEED", "recovered")
     report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE, SAFE, STILL_WRONG]}), repeats=3)
     assert report["rootCause"]["verdict"] == "probable" and report["rootCause"]["flips"] == 2
+
+
+def test_flaky_failure_is_not_blamed_on_a_step(store, monkeypatch):
+    """If rerunning with the SAME data passes just as often, the 'fix' was luck: say so."""
+    source, _, _ = run_bot(store, "record")
+    monkeypatch.setenv("FOG_FEED", "recovered")
+    runner = scripted_runner(store, source["runId"], {2: [SAFE]}, control={2: [SAFE]})
+    report = bisect_run(store, source, CHECKS, runner, repeats=3, stop_at_first=False)
+    step2 = report["candidates"][0]
+    assert step2["verdict"] == "flaky" and step2["placeboPasses"] == 3 and step2["pValue"] == 1.0
+    assert report["rootCause"] is None and report["flaky"] == [2]
+
+
+def test_too_few_tries_is_only_probable(store, monkeypatch):
+    """2/2 vs 0/2 is p = 0.17: promising, not proof."""
+    source, _, _ = run_bot(store, "record")
+    monkeypatch.setenv("FOG_FEED", "recovered")
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), repeats=2)
+    assert report["rootCause"]["verdict"] == "probable" and report["rootCause"]["pValue"] == pytest.approx(0.1667, abs=1e-3)
+
+
+def test_without_control_group_the_old_rule_applies(store, monkeypatch):
+    source, _, _ = run_bot(store, "record")
+    monkeypatch.setenv("FOG_FEED", "recovered")
+    report = bisect_run(store, source, CHECKS, scripted_runner(store, source["runId"], {2: [SAFE]}), repeats=2, placebo=False)
+    assert report["rootCause"]["verdict"] == "confirmed" and report["rootCause"]["pValue"] is None
+
+
+def test_fisher_exact_matches_known_values():
+    from atm.bisect import fisher_one_sided
+
+    assert fisher_one_sided(3, 0, 0, 3) == pytest.approx(0.05)
+    assert fisher_one_sided(4, 0, 0, 4) == pytest.approx(1 / 70)
+    assert fisher_one_sided(5, 0, 0, 5) == pytest.approx(1 / 252)
+    assert fisher_one_sided(3, 0, 3, 0) == pytest.approx(1.0)
 
 
 def test_a_passing_run_has_nothing_to_bisect(store):

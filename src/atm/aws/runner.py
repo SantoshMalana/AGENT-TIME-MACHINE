@@ -49,7 +49,7 @@ logger.setLevel(logging.INFO)
 RUN_ID = re.compile(r"^run_[0-9]{8}-[0-9]{6}_[0-9a-f]{6}$")
 MAX_QUESTION = 400
 MAX_EDIT = 4000
-COST = {"ask": 1, "fork": 1, "replay": 0, "bisect": 3}
+COST = {"ask": 1, "fork": 1, "replay": 0, "bisect": 6}  # bisect: up to 3 tries + 3 control reruns
 
 
 class PlayError(Exception):
@@ -271,7 +271,8 @@ def bisect(body: dict[str, Any], root: Path) -> dict[str, Any]:
         return run
 
     try:
-        report = bisect_run(store, source, CHECKS, runner, repeats=1, stop_at_first=False)
+        # 3 tries plus 3 control reruns: the smallest design that can reach p = 0.05.
+        report = bisect_run(store, source, CHECKS, runner, repeats=3, stop_at_first=False, placebo=True)
     except NothingToBisect as err:
         _set_meta(source, PLAYGROUND_PROJECT, bisectStatus="nothing", bisectError=str(err))
         return {"status": "nothing", "message": str(err)}
