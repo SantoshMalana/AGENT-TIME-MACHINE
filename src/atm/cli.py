@@ -79,7 +79,7 @@ def _run_agent(cmd: list[str], env_extra: dict[str, str], atm_dir: str, *, quiet
     cmd = _resolve_python(cmd)
     env = {**os.environ, **env_extra, "ATM_DIR": os.path.abspath(atm_dir), "ATM_COMMAND": json.dumps(cmd)}
     out = subprocess.DEVNULL if quiet else None
-    return subprocess.run(cmd, env=env, stdout=out).returncode
+    return subprocess.run(cmd, env=env, stdout=out, stderr=out).returncode
 
 
 def _preview(store: RunStore, step: dict[str, Any], limit: int = 90) -> str:
@@ -314,29 +314,30 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
         return 2
 
     suspects = candidate_steps(source)
+    how = "re-fetching each one live" if args.strategy == "refresh" else "removing each one (every step is tested)"
     console.print(
-        f"[bold]Bisecting[/] {source['runId']}: {len(suspects)} tool result(s) to test, "
+        f"[bold]Bisecting[/] {source['runId']}: {len(suspects)} tool result(s), {how}, "
         f"{args.repeats} live tr{'y' if args.repeats == 1 else 'ies'} each"
-        + ("" if args.all else ", stopping at the first step that explains the failure")
+        + ("" if args.all or args.strategy == "remove" else ", stopping at the first step that explains the failure")
     )
 
-    def fork_runner(step: int, result: dict[str, Any]) -> dict[str, Any]:
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
-            json.dump(result, fh)
-            path = fh.name
+    def fork_runner(step: int, change: dict[str, Any]) -> dict[str, Any]:
+        run_id = new_run_id()
+        env = {"ATM_MODE": "fork", "ATM_SOURCE_RUN": source["runId"], "ATM_FORK_AT": str(step), "ATM_RUN_ID": run_id}
+        path = None
+        if change.get("refresh"):
+            env["ATM_FORK_REFRESH"] = "1"
+        else:
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
+                json.dump(change["toolResult"], fh)
+                path = fh.name
+            env["ATM_FORK_TOOL_RESULT"] = path
         try:
-            run_id = new_run_id()
-            env = {
-                "ATM_MODE": "fork",
-                "ATM_SOURCE_RUN": source["runId"],
-                "ATM_FORK_AT": str(step),
-                "ATM_FORK_TOOL_RESULT": path,
-                "ATM_RUN_ID": run_id,
-            }
             _run_agent(command, env, args.dir, quiet=True)
             return store.load_run(run_id)
         finally:
-            os.remove(path)
+            if path:
+                os.remove(path)
 
     try:
         report = bisect_run(
@@ -344,6 +345,7 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
             source,
             checks,
             fork_runner,
+            strategy=args.strategy,
             checks_name=os.path.basename(args.checks),
             repeats=args.repeats,
             stop_at_first=not args.all,
@@ -356,7 +358,7 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
     table = Table(title="Which step's data did the failure depend on?")
     for col in ("Step", "Tool", "Tries", "Flipped FAIL to PASS", "Verdict", "Fork runs"):
         table.add_column(col, overflow="fold")
-    style = {"confirmed": "red bold", "probable": "yellow", "no effect": "dim", "not tested": "dim"}
+    style = {"confirmed": "red bold", "probable": "yellow", "no effect": "dim", "not tested": "dim", "data unchanged": "dim"}
     for c in report["candidates"]:
         table.add_row(
             str(c["step"]),
@@ -368,10 +370,13 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
         )
     console.print(table)
     root = report["rootCause"]
-    if root:
+    if report.get("inconclusive"):
+        console.print(f"[yellow bold]Inconclusive:[/] {escape(report['inconclusive'])}")
+    elif root:
+        change = "fresh data for that step" if report["strategy"] == "refresh" else "that step's result removed"
         console.print(
             f"[red bold]Root cause: step {root['step']} ({root['tool']})[/], {root['verdict']} "
-            f"({root['flips']}/{root['tries']} tries). Without that result the agent stops making the mistake."
+            f"({root['flips']}/{root['tries']} tries). With {change}, the agent stops making the mistake."
         )
     else:
         console.print("[yellow]No single tool result explains the failure; the cause is likely in the prompt or the model's reasoning.[/]")
@@ -582,6 +587,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run", help="a run that fails its checks")
     p.add_argument("--checks", required=True, help="Python file with check_* functions")
     p.add_argument("--repeats", type=int, default=1, help="live tries per step (3 gives confirmed/probable)")
+    p.add_argument(
+        "--strategy",
+        choices=["refresh", "remove"],
+        default="refresh",
+        help="refresh: re-fetch one tool result live (default); remove: replace it with 'unavailable'",
+    )
     p.add_argument("--all", action="store_true", help="test every step instead of stopping at the first cause")
     p.set_defaults(func=cmd_bisect)
 
