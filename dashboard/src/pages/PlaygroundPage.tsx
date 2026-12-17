@@ -100,7 +100,8 @@ export function PlaygroundPage() {
               On the tool step for 12056, use the real status. Everything after runs live, and the checks turn PASS.
             </StepCard>
             <StepCard n={4} title="Find root cause">
-              Let Agent Time Machine re-fetch each tool step by itself and name the one that caused the failure.
+              Let Agent Time Machine re-fetch each tool step by itself, compare it with a control group that reruns
+              the same data, and name the step that caused the failure.
             </StepCard>
           </ColumnLayout>
         </Container>

@@ -42,7 +42,9 @@ export function RunPage({ runId }: { runId: string }) {
   const forks: RunSummary[] = runs.filter((r) => r.parentRunId === run.runId && r.kind === "fork");
   const allPassingForks =
     verdict && verdict.passed === false
-      ? forks.filter((f) => f.verdict === true && f.forkStep).sort((x, y) => (x.forkStep ?? 0) - (y.forkStep ?? 0))
+      ? forks
+          .filter((f) => f.verdict === true && f.forkStep && f.purpose !== "bisect-control")
+          .sort((x, y) => (x.forkStep ?? 0) - (y.forkStep ?? 0))
       : [];
   // A data root cause is always a tool step; prompt forks are workarounds, not causes.
   const passingForks = allPassingForks.filter((f) => run.steps[(f.forkStep ?? 0) - 1]?.type === "tool");
@@ -52,7 +54,7 @@ export function RunPage({ runId }: { runId: string }) {
   const rootStep = bisectRoot?.step ?? fixingFork?.forkStep ?? null;
   // Later fixes (one per step) that are not the root cause, e.g. a prompt change that works around bad data.
   const otherFixes = allPassingForks
-    .filter((f) => rootStep != null && (f.forkStep ?? 0) > rootStep && f.purpose !== "bisect")
+    .filter((f) => rootStep != null && (f.forkStep ?? 0) > rootStep && !f.purpose?.startsWith("bisect"))
     .filter((f, i, all) => all.findIndex((g) => g.forkStep === f.forkStep) === i);
   const proofRunId =
     bisectRoot != null
@@ -95,8 +97,14 @@ export function RunPage({ runId }: { runId: string }) {
               <>
                 Found automatically by <b>atm bisect</b>: when only this step's data is{" "}
                 {bisect?.strategy === "remove" ? "taken away" : "re-fetched live"}, the run turns from <b>FAIL</b> into{" "}
-                <b>PASS</b> in {bisectRoot.flips} of {bisectRoot.tries} live {bisectRoot.tries === 1 ? "try" : "tries"} (
-                {bisectRoot.verdict}). The other steps' data was unchanged or made no difference.
+                <b>PASS</b> in {bisectRoot.flips} of {bisectRoot.tries} live {bisectRoot.tries === 1 ? "try" : "tries"}
+                {bisectRoot.placeboTries ? (
+                  <>
+                    , while rerunning with the <b>same</b> data passes {bisectRoot.placeboPasses} of {bisectRoot.placeboTries}{" "}
+                    (Fisher's exact test, p = {bisectRoot.pValue?.toFixed(3)}). So it is the data, not luck
+                  </>
+                ) : null}{" "}
+                ({bisectRoot.verdict}). The other steps' data was unchanged or made no difference.
               </>
             ) : (
               <>
@@ -116,6 +124,13 @@ export function RunPage({ runId }: { runId: string }) {
                 : those changes work around the bad data, but step {rootStep} is where it went wrong.
               </>
             )}
+          </Alert>
+        )}
+
+        {bisect && !bisectRoot && (bisect.flaky?.length ?? 0) > 0 && (
+          <Alert type="warning" header="Flaky failure, not a data problem">
+            Rerunning with the same data passes about as often as with fresh data (step {bisect.flaky!.join(", ")}). The
+            failure comes from the model's randomness, so fixing one step's data would not reliably fix it.
           </Alert>
         )}
 
@@ -213,7 +228,7 @@ export function RunPage({ runId }: { runId: string }) {
                 description={
                   bisect.strategy === "remove"
                     ? "atm bisect removed one tool result at a time, re-ran the agent live and re-checked. A cause is only named if the effect is specific to one step."
-                    : "atm bisect re-fetched one tool result at a time with today's data, re-ran the agent live and re-checked. Steps whose data was identical are skipped. The earliest step whose fresh data fixes the failure is the root cause."
+                    : "atm bisect re-fetched one tool result at a time with today's data, re-ran the agent live and re-checked. Each fix is compared with a control group: the same rerun with the original data. A step is confirmed only when fresh data beats the control (Fisher's exact test, p ≤ 0.05)."
                 }
               >
                 Automatic root-cause search
@@ -226,7 +241,7 @@ export function RunPage({ runId }: { runId: string }) {
               { id: "tool", header: bisect.strategy === "remove" ? "Tool result removed" : "Tool re-fetched", cell: (c) => c.tool },
               {
                 id: "flips",
-                header: "FAIL turned to PASS",
+                header: bisect.strategy === "remove" ? "Removed: PASS" : "Fresh data: PASS",
                 cell: (c) => {
                   const proof = c.trials.find((t) => t.passed) ?? c.trials[0];
                   return (
@@ -243,6 +258,25 @@ export function RunPage({ runId }: { runId: string }) {
                 },
               },
               {
+                id: "control",
+                header: "Same data: PASS (control)",
+                cell: (c) => {
+                  if (!c.placebo || c.placebo.length === 0) return <Box color="text-body-secondary">—</Box>;
+                  const run = c.placebo[0];
+                  return (
+                    <>
+                      {c.placeboPasses ?? 0} of {c.placebo.length} · <RunLink runId={run.runId}>view rerun</RunLink>
+                    </>
+                  );
+                },
+              },
+              {
+                id: "p",
+                header: "p-value",
+                cell: (c) => (c.pValue != null ? c.pValue.toFixed(3) : <Box color="text-body-secondary">—</Box>),
+                width: 90,
+              },
+              {
                 id: "verdict",
                 header: "Verdict",
                 cell: (c) =>
@@ -250,6 +284,8 @@ export function RunPage({ runId }: { runId: string }) {
                     <StatusIndicator type="error" wrapText={false}>Root cause</StatusIndicator>
                   ) : c.verdict === "probable" ? (
                     <StatusIndicator type="warning" wrapText={false}>Probable cause</StatusIndicator>
+                  ) : c.verdict === "flaky" ? (
+                    <StatusIndicator type="warning" wrapText={false}>Flaky (luck)</StatusIndicator>
                   ) : c.verdict === "data unchanged" ? (
                     <StatusIndicator type="stopped" wrapText={false}>Data unchanged</StatusIndicator>
                   ) : (

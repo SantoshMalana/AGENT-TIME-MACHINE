@@ -53,12 +53,21 @@ export interface Run {
   bisect?: BisectReport | null;
 }
 
+export interface BisectTrial {
+  runId: string;
+  passed: boolean;
+  unchanged?: boolean;
+}
+
 export interface BisectCandidate {
   step: number;
   tool: string;
-  trials: { runId: string; passed: boolean }[];
+  trials: BisectTrial[];
   flips: number;
-  verdict: "confirmed" | "probable" | "no effect" | "not tested" | "data unchanged";
+  verdict: "confirmed" | "probable" | "flaky" | "no effect" | "not tested" | "data unchanged";
+  placebo?: BisectTrial[]; // control group: the same fork with the step's original data
+  placeboPasses?: number;
+  pValue?: number | null;
 }
 
 export interface BisectReport {
@@ -70,7 +79,18 @@ export interface BisectReport {
   repeats: number;
   candidates: BisectCandidate[];
   untested: number[];
-  rootCause: { step: number; tool: string; verdict: string; flips: number; tries: number } | null;
+  rootCause: {
+    step: number;
+    tool: string;
+    verdict: string;
+    flips: number;
+    tries: number;
+    placeboPasses?: number | null;
+    placeboTries?: number | null;
+    pValue?: number | null;
+  } | null;
+  placebo?: boolean;
+  flaky?: number[];
 }
 
 export interface RunSummary {

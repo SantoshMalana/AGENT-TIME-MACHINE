@@ -49,7 +49,9 @@ export function KindBadge({ run }: { run: Pick<RunSummary, "kind" | "forkStep" |
     run.kind === "fork" && run.forkStep
       ? run.purpose === "bisect"
         ? `Bisect trial at step ${run.forkStep}`
-        : `Fork at step ${run.forkStep}`
+        : run.purpose === "bisect-control"
+          ? `Control rerun at step ${run.forkStep}`
+          : `Fork at step ${run.forkStep}`
       : run.kind === "record"
         ? "Original"
         : "Replay";
