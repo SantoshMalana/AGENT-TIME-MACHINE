@@ -8,6 +8,7 @@ credentials
 # Agent Time Machine local run stores
 .atm/
 .atm-demo/
+.atm-*/
 
 # Python
 __pycache__/
