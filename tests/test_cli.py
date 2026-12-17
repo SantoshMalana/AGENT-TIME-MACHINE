@@ -68,6 +68,15 @@ def test_full_story_through_the_cli(store):
     assert show.returncode == 0 and "overridden" in show.stdout and "simulated" in show.stdout
 
 
+def test_bisect_through_the_cli(store):
+    assert atm(store, "record", "--", "python", BOT).returncode == 0
+    source = last_run_id(store)
+    r = atm(store, "bisect", source, "--checks", CHECKS)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Root cause: step 2 (get_train_status)" in r.stdout
+    assert "Traceback" not in r.stdout + r.stderr
+
+
 def test_cli_errors_are_friendly(store):
     assert atm(store, "record", "--", "python", BOT).returncode == 0
     source = last_run_id(store)
