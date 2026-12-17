@@ -246,6 +246,23 @@ and enforces a per-visitor and a daily quota in DynamoDB, with API Gateway throt
 | **Cloudscape** (AWS open source) | The dashboard's design system, the same one the AWS Console uses |
 | **AWS SAM** | Infrastructure as code (`infra/template.yaml`) |
 
+## What we found on real Nova runs
+
+These came out of using the tool on Amazon Nova 2 Lite, not from the offline demo model:
+
+1. **Removing data makes every step look guilty.** Replacing any single tool result with "data unavailable" made
+   the agent cautious, so all three steps "fixed" the failure. That is why bisect re-fetches data (a surgical change)
+   by default, and reports removal as inconclusive unless the effect is specific to one step.
+2. **A plausible prompt fix can invent facts.** The first Fog Mode prompt fix stopped the false promise but made up
+   train 12928. The *no invented trains* check failed it; a tighter rule passed and became a training pair.
+3. **The agent's words and its actions can disagree.** Given a rule not to dispatch on a stale log, Nova once wrote
+   "the dispatch log was stale, so I proceeded to send blankets" and claimed it "stayed within warehouse stock" after
+   sending 150 of 100. In another fork it wrote "I've **staged** the deliveries… please advise", while the timeline
+   shows it had already called `dispatch_blankets` three times. In production, three trucks would have left. Only
+   the step-by-step record shows this, and the checks fail it whatever the answer says.
+4. **The control group matters, and on these bugs the data was the cause.** Both stories' root causes held up
+   against same-data reruns: 3/3 vs 0/3, p = 0.05.
+
 ## Related work, and what is different here
 
 Parts of this exist. As far as we know, no single tool combines all of them.
