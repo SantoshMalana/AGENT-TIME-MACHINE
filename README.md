@@ -97,10 +97,15 @@ Tools not listed as read-only are treated as **side effects**: never re-run duri
   result or a new system prompt), and the rest runs live against Bedrock.
 * **Diff by decision.** Steps are aligned like `git diff` (`difflib`) on what each model call *decided* (which tool,
   or answer), then compared by payload. The first divergence is highlighted.
-* **Automatic root cause (`atm bisect`).** For a failing run, take away one tool result at a time (replace it with
-  "data unavailable"), re-run the agent live and re-check. The earliest step whose removal turns FAIL into PASS is
-  the root cause, marked *confirmed* when every try flips (`--repeats 3`). For Fog Mode it finds step 2, the stale
-  train status, without being told where to look.
+* **Automatic root cause (`atm bisect`).** For a failing run, change one tool result at a time, re-run the agent live
+  and re-check. The earliest step whose change turns FAIL into PASS is the root cause, marked *confirmed* when every
+  try flips (`--repeats 3`).
+  * `--strategy refresh` (default) re-fetches that one tool live with the same arguments: *what if it had returned
+    today's data?* Steps whose fresh data is identical are skipped before any model call. For Fog Mode, once the feed
+    recovers (`FOG_FEED=recovered`), only step 2's data changes, and it alone flips the verdict.
+  * `--strategy remove` replaces the result with "data unavailable". We found on real Nova that the agent turns
+    cautious whenever *any* data is missing, so every step "flips". Bisect therefore only names a cause when the
+    effect is **specific** to one step, and otherwise reports *inconclusive* instead of guessing.
 * **Real checks, not AI judges.** `examples/fog_mode/checks.py` recomputes the facts from the recorded tool
   results: is the status fresh? Does arrival plus the platform walk beat the departure? Did every train number come
   from a tool?
@@ -119,7 +124,7 @@ fingerprint (code hash, lockfile hash, Python and Strands versions) for that rea
 
 ```bash
 pip install -e ".[dev]"
-pytest                                             # 44 tests, offline, no AWS needed
+pytest                                             # 46 tests, offline, no AWS needed
 
 atm record -- python examples/fog_mode/bot.py      # needs AWS credentials with Bedrock (Nova) access
 atm replay last --times 3                          # exact replay: 0 model calls
@@ -127,7 +132,7 @@ atm fork <run> --at 2 --tool-result examples/fog_mode/fixes/real_status_12056.js
 atm fork <run> --at 6 --system-prompt examples/fog_mode/fixes/stale_data_rule.txt
 atm diff <run-a> <run-b>
 atm check <run> [<run> ...] --checks examples/fog_mode/checks.py
-atm bisect <run> --checks examples/fog_mode/checks.py --repeats 3   # find the root cause automatically
+FOG_FEED=recovered atm bisect <run> --checks examples/fog_mode/checks.py --repeats 3 --all   # root cause
 ```
 
 ### Cloud (optional)
@@ -165,7 +170,7 @@ src/atm/aws/        Lambda handlers: api.py, indexer.py
 infra/template.yaml SAM stack
 dashboard/          React + Vite + TypeScript dashboard
 examples/fog_mode/  the demo agent, its fixes and its checks
-tests/              44 tests: scripted offline model, real CLI subprocesses, mocked AWS (moto)
+tests/              46 tests: scripted offline model, real CLI subprocesses, mocked AWS (moto)
 ```
 
 ## Honest limits and what's next
