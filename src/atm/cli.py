@@ -1,7 +1,9 @@
 """The `atm` command line.
 
-    atm record [--name NAME] -- python bot.py
+    atm record -- python bot.py
     atm replay RUN [--times 3] [-- python bot.py]
+    atm fork RUN --at N (--tool-result FILE | --system-prompt FILE) [--allow-effects]
+    atm diff RUN_A RUN_B
     atm list
     atm show RUN
 
@@ -174,6 +176,112 @@ def cmd_replay(args: argparse.Namespace, command: list[str]) -> int:
     return 0 if all_ok else 1
 
 
+def cmd_fork(args: argparse.Namespace, command: list[str]) -> int:
+    store = _store(args)
+    source = store.load_run(args.run)
+    command = command or source.get("command") or []
+    if not command:
+        console.print("[red]This run has no stored command; pass one after --[/]")
+        return 2
+    if not args.tool_result and not args.system_prompt:
+        console.print("[red]A fork needs a change:[/] --tool-result FILE or --system-prompt FILE")
+        return 2
+    steps = {s["n"]: s for s in source.get("steps", [])}
+    target = steps.get(args.at)
+    if target is None:
+        console.print(f"[red]Step {args.at} does not exist; this run has steps 1..{len(steps)}[/]")
+        return 2
+    if args.tool_result and target["type"] != "tool":
+        console.print(f"[red]Step {args.at} is a model step; --tool-result needs a tool step[/]")
+        return 2
+
+    env = {
+        "ATM_MODE": "fork",
+        "ATM_SOURCE_RUN": source["runId"],
+        "ATM_FORK_AT": str(args.at),
+        "ATM_RUN_ID": new_run_id(),
+    }
+    change = []
+    if args.tool_result:
+        env["ATM_FORK_TOOL_RESULT"] = os.path.abspath(args.tool_result)
+        change.append(f"new result for {target.get('name', 'tool')} from {args.tool_result}")
+    if args.system_prompt:
+        env["ATM_FORK_SYSTEM_PROMPT"] = os.path.abspath(args.system_prompt)
+        change.append(f"new system prompt from {args.system_prompt}")
+    if args.allow_effects:
+        env["ATM_ALLOW_EFFECTS"] = "1"
+
+    console.print(
+        f"[bold magenta]⑂ forking[/] {source['runId']} at step {args.at}: {escape('; '.join(change))}\n"
+        f"  steps 1..{args.at - 1} replayed from the recording, step {args.at} changed, the rest runs live"
+        + ("" if args.allow_effects else " (side effects simulated)")
+    )
+    code = _run_agent(command, env, args.dir)
+    try:
+        fork_run = store.load_run(env["ATM_RUN_ID"])
+    except RunNotFound:
+        console.print("[red]No fork run was written.[/]")
+        return code or 1
+    _print_summary(store, fork_run)
+    console.print()
+    _print_diff(store, source, fork_run)
+    return code
+
+
+def cmd_diff(args: argparse.Namespace, _: list[str]) -> int:
+    store = _store(args)
+    a = store.load_run(args.a)
+    b = store.load_run(args.b)
+    _print_diff(store, a, b)
+    return 0
+
+
+def _diff_label(store: RunStore, step: dict[str, Any] | None) -> str:
+    if step is None:
+        return ""
+    if step["type"] == "model":
+        decided = step["signature"].replace("model→", "")
+        decided = "calls " + decided[6:-1] if decided.startswith("tools[") else decided
+        return f"{step['n']}. 🧠 {decided}"
+    return f"{step['n']}. 🔧 {step['name']}: {_preview(store, step, 60)}"
+
+
+def _print_diff(store: RunStore, a: dict[str, Any], b: dict[str, Any]) -> None:
+    from .diff import CHANGED, ONLY_A, ONLY_B, REPLACED, SAME, diff_runs
+
+    result = diff_runs(a, b)
+    first = result.first_divergence
+    table = Table(title=f"Diff  A = {a['runId']}   B = {b['runId']}", show_lines=False)
+    table.add_column("A", overflow="fold", ratio=1)
+    table.add_column("B", overflow="fold", ratio=1)
+    table.add_column("", overflow="fold")
+    style = {SAME: "dim", CHANGED: "yellow", REPLACED: "red", ONLY_A: "red", ONLY_B: "green"}
+    for row in result.rows:
+        s = style[row.kind]
+        marker = row.note
+        if row is first:
+            marker = f"◀ first divergence: {row.note}"
+            s = "bold " + s
+        table.add_row(
+            f"[{s}]{escape(_diff_label(store, row.a))}[/]",
+            f"[{s}]{escape(_diff_label(store, row.b))}[/]",
+            f"[{s}]{escape(marker)}[/]",
+        )
+    console.print(table)
+    summary = result.summary()
+    if summary["identical"]:
+        console.print("[green bold]Identical runs.[/]")
+        return
+    console.print(
+        f"[bold]First divergence:[/] step {summary['firstDivergence']}   "
+        f"[bold]Same tool order:[/] {'yes' if summary['sameToolOrder'] else 'no'}   "
+        f"[bold]Same final answer:[/] {'yes' if summary['sameFinalAnswer'] else 'no'}"
+    )
+    if not summary["sameFinalAnswer"]:
+        console.print(f"[red]A:[/] {escape(_clean(a.get('finalAnswer'), 300))}")
+        console.print(f"[green]B:[/] {escape(_clean(b.get('finalAnswer'), 300))}")
+
+
 def cmd_list(args: argparse.Namespace, _: list[str]) -> int:
     store = _store(args)
     runs = store.list_runs()
@@ -252,6 +360,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run", help="run id, unique prefix/suffix, or 'last'")
     p.add_argument("--times", type=int, default=1, help="replay N times to prove it is identical")
     p.set_defaults(func=cmd_replay)
+
+    p = sub.add_parser("fork", help="rewind to a step, change one thing, and run on from there")
+    p.add_argument("run", help="run id, unique prefix/suffix, or 'last'")
+    p.add_argument("--at", type=int, required=True, help="step number to change")
+    p.add_argument("--tool-result", help="JSON file with the new result for the tool at --at")
+    p.add_argument("--system-prompt", help="text file with the new system prompt, used from --at onwards")
+    p.add_argument("--allow-effects", action="store_true", help="really run side-effect tools after the fork")
+    p.set_defaults(func=cmd_fork)
+
+    p = sub.add_parser("diff", help="compare two runs and show where they split")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.set_defaults(func=cmd_diff)
 
     p = sub.add_parser("list", help="list recorded runs")
     p.add_argument("--limit", type=int, default=20)
