@@ -190,6 +190,7 @@ atm stats                                          # tokens and storage saved
 
 ```bash
 atm cloud keygen                                   # prints a key (secret) and its SHA-256 hash
+python infra/build_layer.py                        # Strands layer for the playground (Linux arm64 wheels)
 sam build -t infra/template.yaml && sam deploy --guided   # ApiKeyHash = the hash
 atm cloud login --api <ApiUrl> --key <key> --project demo
 atm push --all
@@ -197,8 +198,9 @@ atm push --all
 ```
 
 The `demo` and `playground` projects are public and read-only, so the dashboard ships no key. Every write needs
-the API key, and AWS only stores its hash. `sam build` builds the playground's Strands layer for arm64; it needs
-Python 3.13 locally, or use `sam build --use-container`.
+the API key, and AWS only stores its hash. `infra/build_layer.py` installs the playground's Strands layer from a
+Linux-resolved lock file, so it builds the same on Windows, macOS and Linux (SAM's own pip builder pulls in
+Windows-only packages when run on Windows).
 
 The playground is guarded because it calls a paid model: it only runs the built-in demo agent, limits input sizes,
 and enforces a per-visitor and a daily quota in DynamoDB, with API Gateway throttling on top. See

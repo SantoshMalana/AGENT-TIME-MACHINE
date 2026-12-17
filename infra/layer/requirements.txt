@@ -1,2 +1,2 @@
-# Strands Agents for the playground runner Lambda (built by `sam build` for arm64, Python 3.13).
+# Strands Agents for the playground runner Lambda (top-level pin; the full set is requirements-lock.txt).
 strands-agents==1.70.0

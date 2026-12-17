@@ -25,6 +25,8 @@ node_modules/
 dashboard/dist/
 
 # AWS SAM
+infra/.layer-build/
+infra/.layer-lock/
 .aws-sam/
 samconfig.toml
 

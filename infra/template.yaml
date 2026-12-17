@@ -153,13 +153,11 @@ Resources:
     Type: AWS::Serverless::LayerVersion
     Properties:
       Description: Strands Agents SDK and its dependencies (only the playground runner needs them).
-      ContentUri: layer/
+      # Built by `python infra/build_layer.py` (Linux arm64 wheels, works on Windows too).
+      ContentUri: .layer-build/
       CompatibleRuntimes: [python3.13]
       CompatibleArchitectures: [arm64]
       RetentionPolicy: Delete
-    Metadata:
-      BuildMethod: python3.13
-      BuildArchitecture: arm64
 
   RunnerFunction:
     Type: AWS::Serverless::Function
