@@ -61,7 +61,13 @@ def index_bundle(key: str) -> dict[str, Any]:
         logger.warning("skipping unexpected key %s", key)
         return {"skipped": key}
     project_id = parts[0]
-    run = read_json(key)
+    try:
+        run = read_json(key)
+        run["runId"], run["steps"]  # noqa: B018 - minimal shape check
+    except (ValueError, KeyError, TypeError) as err:
+        # A corrupt upload must not be retried forever by S3's async invoke: log it and move on.
+        logger.error("skipping malformed bundle %s: %s", key, err)
+        return {"skipped": key, "reason": "malformed bundle"}
     tbl = table()
     tbl.put_item(Item=to_dynamo(run_item(run, project_id, key)))
     with tbl.batch_writer(overwrite_by_pkeys=["PK", "SK"]) as batch:

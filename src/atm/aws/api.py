@@ -44,6 +44,7 @@ PROJECT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 MAX_BLOBS = 500
 UPLOAD_TTL_SECONDS = 900
+MAX_RESPONSE_BYTES = 5_500_000  # Lambda's synchronous response limit is 6 MB
 
 
 class ApiError(Exception):
@@ -133,14 +134,23 @@ def list_runs(event: dict[str, Any], project_id: str) -> dict[str, Any]:
     from boto3.dynamodb.conditions import Key
 
     params = event.get("queryStringParameters") or {}
-    limit = max(1, min(int(params.get("limit", 25)), 100))
+    try:
+        limit = max(1, min(int(params.get("limit", 25)), 100))
+    except (TypeError, ValueError) as err:
+        raise ApiError(400, "bad_limit", "limit must be a number between 1 and 100") from err
     query: dict[str, Any] = {
         "KeyConditionExpression": Key("PK").eq(run_pk(project_id)) & Key("SK").begins_with("RUN#"),
         "ScanIndexForward": False,
         "Limit": limit,
     }
     if params.get("cursor"):
-        query["ExclusiveStartKey"] = json.loads(base64.urlsafe_b64decode(params["cursor"]).decode("utf-8"))
+        try:
+            start = json.loads(base64.urlsafe_b64decode(params["cursor"].encode("ascii")).decode("utf-8"))
+        except (ValueError, UnicodeError) as err:
+            raise ApiError(400, "bad_cursor", "cursor is not valid; use nextCursor from the previous page") from err
+        if not isinstance(start, dict) or start.get("PK") != run_pk(project_id):
+            raise ApiError(400, "bad_cursor", "cursor does not belong to this project")
+        query["ExclusiveStartKey"] = start
     page = table().query(**query)
     items = [from_dynamo({k: v for k, v in item.items() if k not in ("PK", "SK", "GSI1PK", "GSI1SK")}) for item in page.get("Items", [])]
     cursor = None
@@ -173,7 +183,10 @@ def get_run(event: dict[str, Any], run_id: str) -> dict[str, Any]:
     )
     with ThreadPoolExecutor(max_workers=8) as pool:
         blobs = dict(zip(digests, pool.map(lambda d: read_json(blob_key(d)), digests)))
-    return _response(200, {"run": run, "blobs": blobs})
+    body = {"run": run, "blobs": blobs}
+    if len(json.dumps(body, default=str)) > MAX_RESPONSE_BYTES:
+        raise ApiError(413, "run_too_large", "this run is too large to return in one response; view it with `atm show`")
+    return _response(200, body)
 
 
 def get_diff(event: dict[str, Any]) -> dict[str, Any]:

@@ -146,3 +146,23 @@ def test_auth_rules(aws, monkeypatch, store):
     assert http("GET", f"/v1/runs/{source['runId']}", key=KEY)[0] == 200
     assert http("GET", "/v1/runs/not-a-run")[0] == 400
     assert http("GET", "/v1/nope")[0] == 404
+
+
+def test_indexer_skips_a_malformed_bundle(aws):
+    from atm.aws import indexer
+
+    boto3.client("s3").put_object(Bucket=BUCKET, Key="bundles/demo/run_20261217-101530_a1b2c3.json", Body=b"{not json")
+    result = indexer.handler({"Records": [{"s3": {"object": {"key": "bundles/demo/run_20261217-101530_a1b2c3.json"}}}]})
+    assert result["results"][0]["reason"] == "malformed bundle"
+    assert boto3.client("dynamodb").scan(TableName=TABLE, Select="COUNT")["Count"] == 0
+
+
+def test_bad_query_parameters_return_400_not_500(aws):
+    assert http("GET", "/v1/projects/demo/runs", query={"limit": "lots"})[0] == 400
+    assert http("GET", "/v1/projects/demo/runs", query={"cursor": "!!!not-base64!!!"})[0] == 400
+    status, body = http("GET", "/v1/diff", query={"a": "run_20261217-101530_a1b2c3"})
+    assert status == 400 and body["error"]["code"] == "missing_runs"
+    status, body = http("POST", "/v1/runs", key=KEY, body={"projectId": "Demo!", "runId": "x", "blobs": []})
+    assert status == 400
+    status, body = http("POST", "/v1/runs", key=KEY, body={"projectId": "demo", "runId": "run_20261217-101530_a1b2c3", "blobs": ["nothex"]})
+    assert status == 400 and body["error"]["code"] == "bad_blobs"
