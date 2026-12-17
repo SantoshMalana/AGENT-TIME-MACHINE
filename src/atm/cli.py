@@ -124,7 +124,7 @@ def cmd_record(args: argparse.Namespace, command: list[str]) -> int:
         console.print("[red]usage:[/] atm record -- python your_agent.py")
         return 2
     run_id = new_run_id()
-    console.print(f"[bold]● recording[/] {run_id}")
+    console.print(f"[bold]Recording[/] {run_id}")
     code = _run_agent(command, {"ATM_MODE": "record", "ATM_RUN_ID": run_id}, args.dir)
     store = _store(args)
     try:
@@ -291,9 +291,9 @@ def _diff_label(store: RunStore, step: dict[str, Any] | None) -> str:
         return ""
     if step["type"] == "model":
         decided = step["signature"].replace("model→", "")
-        decided = "calls " + decided[6:-1] if decided.startswith("tools[") else decided
-        return f"{step['n']}. 🧠 {decided}"
-    return f"{step['n']}. 🔧 {step['name']}: {_preview(store, step, 60)}"
+        decided = "calls " + decided[6:-1] if decided.startswith("tools[") else "final answer"
+        return f"{step['n']}. model: {decided}"
+    return f"{step['n']}. tool {step['name']}: {_preview(store, step, 60)}"
 
 
 def _print_diff(store: RunStore, a: dict[str, Any], b: dict[str, Any]) -> None:
@@ -310,7 +310,7 @@ def _print_diff(store: RunStore, a: dict[str, Any], b: dict[str, Any]) -> None:
         s = style[row.kind]
         marker = row.note
         if row is first:
-            marker = f"◀ first divergence: {row.note}"
+            marker = f"FIRST DIVERGENCE: {row.note}"
             s = "bold " + s
         table.add_row(
             f"[{s}]{escape(_diff_label(store, row.a))}[/]",
@@ -369,7 +369,7 @@ def cmd_push(args: argparse.Namespace, _: list[str]) -> int:
         try:
             result = push_run(store, run, config)
             console.print(
-                f"[green]↑[/] {run['runId']}  {run['kind']:<6} "
+                f"[green]pushed[/] {run['runId']}  {run['kind']:<6} "
                 f"{result['uploaded']} new payloads, {result['alreadyStored']} already in S3"
             )
         except CloudError as err:
@@ -427,11 +427,11 @@ def _print_summary(store: RunStore, run: dict[str, Any]) -> None:
         style = ORIGIN_STYLE.get(step["origin"], "white")
         if step["type"] == "model":
             decided = step["signature"].replace("model→", "")
-            decided = decided.replace("tools[", "calls ").rstrip("]") if decided.startswith("tools[") else decided
-            label = "🧠 model → " + decided
+            decided = decided.replace("tools[", "calls ").rstrip("]") if decided.startswith("tools[") else "final answer"
+            label = "model  " + decided
         else:
-            badge = " ⚡" if step.get("effectClass") == "effect" else ""
-            label = f"   🔧 {step['name']}{badge}"
+            badge = "  [side effect]" if step.get("effectClass") == "effect" else ""
+            label = f"  tool   {step['name']}{badge}"
         table.add_row(str(step["n"]), escape(label), f"[{style}]{step['origin']}[/]", escape(_preview(store, step)))
     if run.get("input"):
         console.print(f"[bold]User:[/] {escape(_clean(run['input'], 400))}")
