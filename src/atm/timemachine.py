@@ -43,6 +43,7 @@ from strands.middleware import ExecuteToolStage, InvokeModelStage, ModelStopReas
 
 from . import __version__
 from .hashing import model_request_payload, request_hash
+from .scrub import Scrubber
 from .serialize import from_jsonable, sha256_file, sha256_json, to_jsonable
 from .store import RUN_FORMAT, RunStore, new_run_id, now_iso
 
@@ -159,6 +160,7 @@ class TimeMachine:
         agent_name: str | None = None,
         command: list[str] | None = None,
         run_id: str | None = None,
+        scrub: bool = True,
     ) -> None:
         if mode not in MODES:
             raise ValueError(f"unknown ATM mode '{mode}', expected one of {MODES}")
@@ -173,6 +175,8 @@ class TimeMachine:
         self.read_only = set(read_only)
         self.allow_effects = allow_effects
         self._finished = False
+        # Secrets and personal data are replaced before anything is hashed or stored.
+        self.scrubber = Scrubber() if scrub else None
 
         # --- source run (replay / fork) ---
         self.source: dict[str, Any] | None = None
@@ -200,7 +204,8 @@ class TimeMachine:
             "forkStep": fork.at if (mode == "fork" and fork) else None,
             "fork": fork.to_dict() if (mode == "fork" and fork) else (self.source or {}).get("fork"),
             "agentName": agent_name or (self.source or {}).get("agentName"),
-            "command": command,
+            # Scrubbed too: a replay re-runs this command with placeholders, which hash the same.
+            "command": self._clean(command),
             "cwd": str(Path.cwd()),
             "createdAt": now_iso(),
             "endedAt": None,
@@ -208,6 +213,7 @@ class TimeMachine:
             "input": None,
             "finalAnswer": None,
             "divergence": None,
+            "scrubbed": {},
             "env": environment_fingerprint(script),
             "steps": [],
         }
@@ -250,6 +256,7 @@ class TimeMachine:
             agent_name=agent_name,
             command=command,
             run_id=env.get("ATM_RUN_ID"),
+            scrub=env.get("ATM_SCRUB", "1") != "0",
         )
 
     @classmethod
@@ -303,6 +310,10 @@ class TimeMachine:
         return current
 
     # ---- recording helpers --------------------------------------------------------------
+    def _clean(self, obj: Any) -> Any:
+        """Scrub secrets/personal data from anything about to be hashed or stored."""
+        return self.scrubber.scrub(obj) if self.scrubber else obj
+
     def _commit(self, step: dict[str, Any]) -> None:
         step["stepId"] = f"{self.run['runId']}:{step['n']}"
         self.run["steps"].append(step)
@@ -324,14 +335,16 @@ class TimeMachine:
         if system_prompt is not context.system_prompt:
             context = context.replace(system_prompt=system_prompt)
 
-        payload = model_request_payload(
-            model=context.model,
-            messages=context.messages,
-            system_prompt=context.system_prompt,
-            tool_specs=context.tool_specs,
-            tool_choice=context.tool_choice,
+        payload = self._clean(
+            model_request_payload(
+                model=context.model,
+                messages=context.messages,
+                system_prompt=context.system_prompt,
+                tool_specs=context.tool_specs,
+                tool_choice=context.tool_choice,
+            )
         )
-        req_hash = request_hash(payload)
+        req_hash = request_hash(payload)  # hashed after scrubbing, at record and at replay
         if self.run["input"] is None:
             self.run["input"] = _first_user_text(payload["messages"])
 
@@ -370,7 +383,7 @@ class TimeMachine:
             return
         response = {
             "stopReason": result.stop_reason,
-            "message": to_jsonable(result.message),
+            "message": self._clean(to_jsonable(result.message)),
             "usage": to_jsonable(result.usage),
             "metrics": to_jsonable(result.metrics),
         }
@@ -413,7 +426,7 @@ class TimeMachine:
         tool_use = context.tool_use
         name = tool_use.get("name", "?")
         tool_use_id = tool_use.get("toolUseId", "")
-        args = to_jsonable(tool_use.get("input", {}))
+        args = self._clean(to_jsonable(tool_use.get("input", {})))
         args_hash = sha256_json(args)
         effect = self.effect_class(name)
 
@@ -429,7 +442,7 @@ class TimeMachine:
             return
 
         if self.mode == "fork" and self.fork and n == self.fork.at and self.fork.tool_result is not None:
-            result = self._overridden_result(tool_use_id, n)
+            result = self._clean(self._overridden_result(tool_use_id, n))
             yield ToolResultEvent(result)
             self._record_tool(n, name, tool_use_id, args, args_hash, effect, result, origin="overridden")
             return
@@ -452,8 +465,8 @@ class TimeMachine:
             yield event
         if captured is None:  # pragma: no cover
             return
-        result = to_jsonable(captured.tool_result)
-        error = str(captured.exception) if captured.exception else None
+        result = self._clean(to_jsonable(captured.tool_result))
+        error = self._clean(str(captured.exception)) if captured.exception else None
         origin = "live" if self.mode == "record" else "live-after-fork"
         latency = int((time.perf_counter() - started) * 1000)
         self._record_tool(n, name, tool_use_id, args, args_hash, effect, result, origin=origin, error=error, latency_ms=latency)
@@ -526,6 +539,7 @@ class TimeMachine:
                     "reason": f"replay ended after {len(steps)} steps; the recording has {len(self.source['steps'])}",
                 }
         self.run["endedAt"] = now_iso()
+        self.run["scrubbed"] = self.scrubber.summary() if self.scrubber else {}
         self.store.save_run(self.run)
 
 
