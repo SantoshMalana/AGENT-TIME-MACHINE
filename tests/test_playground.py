@@ -170,3 +170,35 @@ def test_daily_budget(play, monkeypatch):
     ask()
     status, body = call("/v1/play/ask", {"question": QUESTION}, ip="198.51.100.10")
     assert status == 429 and "budget" in body["error"]["message"]
+
+
+def test_refused_requests_cost_nothing(play, monkeypatch):
+    monkeypatch.setenv("ATM_PLAY_PER_VISITOR_LIMIT", "3")
+    source = ask()  # 1 unit used
+    for _ in range(5):
+        assert call("/v1/play/ask", {"question": "hi"})[1]["error"]["code"] == "bad_question"
+        assert call("/v1/play/fork", {"runId": source["runId"], "at": 99, "toolResult": {}})[1]["error"]["code"] == "bad_step"
+    _, fixed = call("/v1/play/fork", {"runId": source["runId"], "at": 2, "toolResult": REAL_STATUS_12056})  # 2 units
+    for _ in range(3):
+        assert call("/v1/play/bisect", {"runId": fixed["runId"]})[1]["error"]["code"] == "nothing_to_find"
+    status, body = call("/v1/play/fork", {"runId": source["runId"], "at": 2, "toolResult": REAL_STATUS_12056})
+    assert status == 200, body  # unit 3: refused requests never counted
+
+
+def test_replays_are_checked_too(play):
+    source = ask()
+    _, replay = call("/v1/play/replay", {"runId": source["runId"]})
+    assert replay["passed"] is False  # same outcome as the recording, at no model cost
+
+
+def test_bisect_status_survives_reindex_and_status_view(play):
+    """The S3 event re-indexes the source after the search; the status must not be wiped (B2)."""
+    from atm.aws import indexer
+
+    source = ask()
+    call("/v1/play/bisect", {"runId": source["runId"]})
+    indexer.index_bundle(f"bundles/playground/{source['runId']}.json")  # the late S3 event
+    status, light = http("GET", f"/v1/runs/{source['runId']}", query={"view": "status"})
+    assert status == 200
+    assert light["meta"]["bisectStatus"] == "done" and light["rootCauseStep"] == 2
+    assert "run" not in light and "blobs" not in light  # cheap to poll

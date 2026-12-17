@@ -64,7 +64,8 @@ def run_item(run: dict[str, Any], project_id: str, key: str) -> dict[str, Any]:
         "input": (run.get("input") or "")[:MAX_ANSWER_CHARS],
         "finalAnswer": (run.get("finalAnswer") or "")[:MAX_ANSWER_CHARS],
         "stepCount": len(run.get("steps", [])),
-        "verdict": verdict.get("passed") if verdict else None,
+        # True / False, "n/a" when no rule applied, None when never checked
+        "verdict": ("n/a" if verdict.get("passed") is None else verdict.get("passed")) if verdict else None,
         "purpose": run.get("purpose"),
         "rootCauseStep": ((run.get("bisect") or {}).get("rootCause") or {}).get("step"),
         "bundleKey": key,
@@ -86,7 +87,19 @@ def index_bundle(key: str) -> dict[str, Any]:
         logger.error("skipping malformed bundle %s: %s", key, err)
         return {"skipped": key, "reason": "malformed bundle"}
     tbl = table()
-    tbl.put_item(Item=to_dynamo(run_item(run, project_id, key)))
+    item = run_item(run, project_id, key)
+    if run.get("bisect"):
+        item["bisectStatus"] = "done"
+    # update_item, not put_item: attributes written by others (the playground's bisectStatus and
+    # bisectError) must survive a re-index of the same run.
+    item_key = {"PK": item.pop("PK"), "SK": item.pop("SK")}
+    fields = list(item.items())
+    tbl.update_item(
+        Key=item_key,
+        UpdateExpression="SET " + ", ".join(f"#f{i} = :v{i}" for i in range(len(fields))),
+        ExpressionAttributeNames={f"#f{i}": name for i, (name, _) in enumerate(fields)},
+        ExpressionAttributeValues={f":v{i}": value for i, (_, value) in enumerate(to_dynamo(fields))},
+    )
     with tbl.batch_writer(overwrite_by_pkeys=["PK", "SK"]) as batch:
         for step in run.get("steps", []):
             item = {k: step[k] for k in STEP_FIELDS if k in step and step[k] is not None}

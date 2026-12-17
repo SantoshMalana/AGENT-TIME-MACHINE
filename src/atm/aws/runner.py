@@ -218,7 +218,7 @@ def ask(body: dict[str, Any], root: Path) -> dict[str, Any]:
 
 def replay(body: dict[str, Any], root: Path) -> dict[str, Any]:
     source = _materialize(root, str(body.get("runId") or ""))
-    run = _run(root, mode="replay", source=source["runId"])
+    run = _check(root, _run(root, mode="replay", source=source["runId"]))
     _publish(root, run, PLAYGROUND_PROJECT)
     from ..diff import diff_runs
 
@@ -287,17 +287,51 @@ def bisect(body: dict[str, Any], root: Path) -> dict[str, Any]:
     return {"status": "done", "rootCause": report["rootCause"]}
 
 
-def start_bisect(body: dict[str, Any], context: Any) -> dict[str, Any]:
+def precheck(action: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    """Everything that can be refused without running the agent, so a refused request costs nothing.
+
+    Returns a response to send without charging (an already running search), or None to go on.
+    """
+    if action == "ask":
+        question = str(body.get("question") or "").strip()
+        if not 5 <= len(question) <= MAX_QUESTION:
+            raise PlayError(400, "bad_question", f"the question must be 5 to {MAX_QUESTION} characters")
+        return None
     run_id = str(body.get("runId") or "")
     if not RUN_ID.match(run_id):
         raise PlayError(400, "bad_run_id", "runId must look like run_20261217-101530_a1b2c3")
     meta = _meta(run_id)
-    if meta.get("projectId") != PLAYGROUND_PROJECT:
-        raise PlayError(400, "not_playground", "bisect runs on playground runs; ask Fog Mode a question first")
-    if meta.get("verdict") is not False:
-        raise PlayError(400, "nothing_to_find", "this run passes its checks, so there is no failure to explain")
-    if meta.get("bisectStatus") == "running":
-        return {"status": "running"}
+    if meta.get("projectId") not in public_projects():
+        raise PlayError(403, "not_public", "only public runs can be used in the playground")
+    if meta.get("agentName") != "fog-mode":
+        raise PlayError(400, "unsupported_agent", "the playground can only re-run the Fog Mode demo agent")
+    if action == "fork":
+        try:
+            at = int(body.get("at"))
+        except (TypeError, ValueError) as err:
+            raise PlayError(400, "bad_step", "at must be a step number") from err
+        if not 1 <= at <= int(meta.get("stepCount") or 0):
+            raise PlayError(400, "bad_step", f"step {at} does not exist (1..{meta.get('stepCount')})")
+        tool_result, prompt = body.get("toolResult"), body.get("systemPrompt")
+        if (tool_result is None) == (prompt is None):
+            raise PlayError(400, "bad_change", "send exactly one change: toolResult or systemPrompt")
+        if prompt is not None and not isinstance(prompt, str):
+            raise PlayError(400, "bad_change", "systemPrompt must be text")
+        if len(json.dumps(tool_result if tool_result is not None else prompt)) > MAX_EDIT:
+            raise PlayError(400, "too_large", f"the change must be under {MAX_EDIT} characters")
+    if action == "bisect":
+        if meta.get("projectId") != PLAYGROUND_PROJECT:
+            raise PlayError(400, "not_playground", "bisect runs on playground runs; ask Fog Mode a question first")
+        if meta.get("verdict") is not False:
+            raise PlayError(400, "nothing_to_find", "this run passes its checks, so there is no failure to explain")
+        if meta.get("bisectStatus") == "running":
+            return {"status": "running"}
+    return None
+
+
+def start_bisect(body: dict[str, Any], context: Any) -> dict[str, Any]:
+    run_id = str(body.get("runId") or "")
+    meta = _meta(run_id)
     run_stub = {"runId": run_id, "createdAt": meta["createdAt"]}
     _set_meta(run_stub, PLAYGROUND_PROJECT, bisectStatus="running")
     payload = {"action": "bisect", "runId": run_id}
@@ -352,6 +386,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
             raise PlayError(400, "bad_json", "body is not JSON") from err
         if not isinstance(body, dict):
             raise PlayError(400, "bad_body", "body must be a JSON object")
+        early = precheck(action, body)
+        if early is not None:
+            return _response(202, early)
         _charge(action, ip)
         request_id = uuid.uuid4().hex[:8]
         logger.info("play %s request=%s", action, request_id)

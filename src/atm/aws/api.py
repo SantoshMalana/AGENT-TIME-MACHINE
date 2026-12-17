@@ -5,6 +5,7 @@ Routes
 POST /v1/runs                          write: presigned S3 upload URLs for a run (needs x-atm-key)
 GET  /v1/projects/{projectId}/runs     read:  newest runs, 25 per page (?cursor=)
 GET  /v1/runs/{runId}                  read:  the run plus every payload it references
+GET  /v1/runs/{runId}?view=status      read:  just its status (cheap; the dashboard polls it)
 GET  /v1/diff?a={runId}&b={runId}      read:  aligned steps and the first divergence
 
 Reads need the key, except for the public demo project: the dashboard ships no key, because
@@ -180,7 +181,27 @@ def _load_run_and_meta(event: dict[str, Any], run_id: str) -> tuple[dict[str, An
     return read_json(meta["bundleKey"]), meta
 
 
+def get_run_status(event: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """DynamoDB only, no S3: what a page needs to poll a running root-cause search."""
+    meta = _run_meta(run_id)
+    _require_read(event, meta["projectId"])
+    return _response(
+        200,
+        {
+            "runId": run_id,
+            "meta": {
+                "projectId": meta.get("projectId"),
+                "bisectStatus": meta.get("bisectStatus"),
+                "bisectError": meta.get("bisectError"),
+            },
+            "rootCauseStep": from_dynamo(meta.get("rootCauseStep")),
+        },
+    )
+
+
 def get_run(event: dict[str, Any], run_id: str) -> dict[str, Any]:
+    if ((event.get("queryStringParameters") or {}).get("view")) == "status":
+        return get_run_status(event, run_id)
     run, meta = _load_run_and_meta(event, run_id)
     digests = sorted(
         {s[k] for s in run.get("steps", []) for k in ("requestBlob", "responseBlob", "resultBlob") if s.get(k)}
