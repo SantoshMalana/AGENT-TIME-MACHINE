@@ -1,72 +1,121 @@
+import { useMemo, useState } from "react";
+import Alert from "@cloudscape-design/components/alert";
+import Box from "@cloudscape-design/components/box";
+import Button from "@cloudscape-design/components/button";
+import ColumnLayout from "@cloudscape-design/components/column-layout";
+import Container from "@cloudscape-design/components/container";
+import ContentLayout from "@cloudscape-design/components/content-layout";
+import Header from "@cloudscape-design/components/header";
+import SpaceBetween from "@cloudscape-design/components/space-between";
+import Table from "@cloudscape-design/components/table";
 import { listRuns, type RunSummary } from "../api";
-import { ErrorBox, KindBadge, Loading, RunLink, VerdictBadge, useAsync } from "../components";
-import { oneLine, shortId, when } from "../format";
+import { ErrorBox, KindBadge, Loading, RunLink, Verdict, useAsync } from "../components";
+import { oneLine, when } from "../format";
 
-function RunRow({ run, child }: { run: RunSummary; child?: boolean }) {
+function Stat({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className={`run-row ${child ? "child" : "root"}`}>
-      <div className="run-main">
-        <div className="run-meta">
-          {child && <span className="branch">⑂</span>}
-          <RunLink runId={run.runId}>
-            <strong>{shortId(run.runId)}</strong>
-          </RunLink>
-          <KindBadge run={run} />
-          <VerdictBadge verdict={run.verdict} />
-          <span className="muted">{run.stepCount} steps · {when(run.createdAt)}</span>
-        </div>
-        <div className="answer">{oneLine(run.finalAnswer, 170) || <span className="muted">no answer</span>}</div>
-      </div>
-      <div className="run-actions">
-        <a className="btn" href={`#/run/${run.runId}`}>Timeline</a>
-        {run.parentRunId && (
-          <a className="btn ghost" href={`#/diff/${run.parentRunId}/${run.runId}`}>
-            Diff vs original
-          </a>
-        )}
-      </div>
+    <div>
+      <Box variant="awsui-key-label">{label}</Box>
+      <Box fontSize="display-l" fontWeight="bold">
+        {value}
+      </Box>
     </div>
   );
 }
 
 export function RunsPage() {
   const { data, error } = useAsync(() => listRuns(true), []);
-  if (error) return <ErrorBox message={error} />;
-  if (!data) return <Loading what="Loading runs" />;
+  const runs = data ?? [];
+  const ids = useMemo(() => new Set(runs.map((r) => r.runId)), [runs]);
+  const roots = useMemo(() => runs.filter((r) => !r.parentRunId || !ids.has(r.parentRunId)), [runs, ids]);
+  const childrenOf = (id: string) =>
+    runs.filter((r) => r.parentRunId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const [expanded, setExpanded] = useState<RunSummary[] | null>(null);
+  const expandedItems = expanded ?? roots.filter((r) => childrenOf(r.runId).length > 0);
 
-  const ids = new Set(data.map((r) => r.runId));
-  const roots = data.filter((r) => !r.parentRunId || !ids.has(r.parentRunId));
-  const children = (id: string) =>
-    data.filter((r) => r.parentRunId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const content = error ? (
+    <ErrorBox message={error} />
+  ) : !data ? (
+    <Loading what="Loading runs" />
+  ) : (
+    <SpaceBetween size="l">
+      <Container header={<Header variant="h2">At a glance</Header>}>
+        <ColumnLayout columns={4} variant="text-grid">
+          <Stat label="Total runs" value={runs.length} />
+          <Stat label="Exact replays" value={runs.filter((r) => r.kind === "replay").length} />
+          <Stat label="Forks tried" value={runs.filter((r) => r.kind === "fork").length} />
+          <Stat label="Fixes proven (PASS)" value={runs.filter((r) => r.kind === "fork" && r.verdict === true).length} />
+        </ColumnLayout>
+      </Container>
+
+      <Table<RunSummary>
+        variant="container"
+        header={
+          <Header
+            variant="h2"
+            counter={`(${runs.length})`}
+            description="Originals with their replays and forks nested underneath. Open a run to see every step."
+            actions={<Button iconName="refresh" onClick={() => window.location.reload()}>Refresh</Button>}
+          >
+            Agent runs
+          </Header>
+        }
+        items={roots}
+        trackBy="runId"
+        expandableRows={{
+          getItemChildren: (item) => childrenOf(item.runId),
+          isItemExpandable: (item) => childrenOf(item.runId).length > 0,
+          expandedItems,
+          onExpandableItemToggle: ({ detail }) =>
+            setExpanded(
+              detail.expanded
+                ? [...expandedItems, detail.item]
+                : expandedItems.filter((r) => r.runId !== detail.item.runId),
+            ),
+        }}
+        columnDefinitions={[
+          { id: "run", header: "Run", cell: (r) => <RunLink runId={r.runId} />, isRowHeader: true },
+          { id: "kind", header: "Kind", cell: (r) => <KindBadge run={r} /> },
+          { id: "checks", header: "Checks", cell: (r) => <Verdict verdict={r.verdict} /> },
+          { id: "steps", header: "Steps", cell: (r) => r.stepCount },
+          { id: "created", header: "Created (IST)", cell: (r) => when(r.createdAt) },
+          { id: "answer", header: "Agent's answer", cell: (r) => oneLine(r.finalAnswer, 90), maxWidth: 420 },
+          {
+            id: "actions",
+            header: "",
+            cell: (r) =>
+              r.parentRunId ? (
+                <Button variant="inline-link" href={`#/diff/${r.parentRunId}/${r.runId}`}>
+                  Diff vs original
+                </Button>
+              ) : null,
+          },
+        ]}
+        empty={<Box textAlign="center">No runs yet. Push some with atm push --all.</Box>}
+        wrapLines
+      />
+    </SpaceBetween>
+  );
 
   return (
-    <>
-      <section className="hero">
-        <h1>Rewind an AI agent. Change one thing. Prove the fix.</h1>
-        <p>
-          Every run below was recorded step by step. <b>Replays</b> re-run a recording exactly, with no model calls and no
-          side effects. <b>Forks</b> go back to one step, change it, and run on live. Pass/fail comes from plain Python
-          checks, not an AI judge.
-        </p>
-        <div className="legend">
-          <span className="chip origin-live">live</span>
-          <span className="chip origin-replayed">replayed from recording</span>
-          <span className="chip origin-overridden">changed by fork</span>
-          <span className="chip origin-simulated">side effect simulated</span>
-        </div>
-      </section>
-      {roots.length === 0 && <div className="muted">No runs yet. Push some with <code>atm push --all</code>.</div>}
-      {roots.map((root) => (
-        <section className="tree" key={root.runId}>
-          <div className="tree-q">
-            <span className="muted">Question:</span> {oneLine(root.input, 220)}
-          </div>
-          <RunRow run={root} />
-          {children(root.runId).map((c) => (
-            <RunRow run={c} child key={c.runId} />
-          ))}
-        </section>
-      ))}
-    </>
+    <ContentLayout
+      header={
+        <SpaceBetween size="m">
+          <Header
+            variant="h1"
+            description="Every run below was recorded step by step. Replays re-run a recording exactly, with no model calls and no side effects. Forks go back to one step, change it, and run on live. Pass/fail comes from plain Python checks, not an AI judge."
+          >
+            Rewind an AI agent. Change one thing. Prove the fix.
+          </Header>
+          {roots[0]?.input && (
+            <Alert type="info" header="The question being debugged">
+              {roots[0].input}
+            </Alert>
+          )}
+        </SpaceBetween>
+      }
+    >
+      {content}
+    </ContentLayout>
   );
 }

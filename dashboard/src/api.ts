@@ -4,7 +4,7 @@ export const API_URL: string =
   (import.meta.env.VITE_ATM_API as string | undefined) ?? "https://gp4jeuk1qc.execute-api.us-east-1.amazonaws.com";
 export const PROJECT: string = (import.meta.env.VITE_ATM_PROJECT as string | undefined) ?? "demo";
 
-export type Origin = "live" | "replayed" | "overridden" | "simulated" | "live-after-fork";
+export type Origin = "live" | "replayed" | "overridden" | "simulated" | "live-after-fork" | "refreshed";
 
 export interface Step {
   n: number;
@@ -54,11 +54,13 @@ export interface BisectCandidate {
   tool: string;
   trials: { runId: string; passed: boolean }[];
   flips: number;
-  verdict: "confirmed" | "probable" | "no effect" | "not tested";
+  verdict: "confirmed" | "probable" | "no effect" | "not tested" | "data unchanged";
 }
 
 export interface BisectReport {
   createdAt: string;
+  strategy?: "refresh" | "remove";
+  inconclusive?: string | null;
   method: string;
   checks: string;
   repeats: number;

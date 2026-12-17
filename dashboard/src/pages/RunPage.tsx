@@ -74,9 +74,10 @@ export function RunPage({ runId }: { runId: string }) {
           >
             {bisectRoot ? (
               <>
-                Found automatically by <b>atm bisect</b>: when only this step's result is taken away, the run turns from{" "}
-                <b>FAIL</b> into <b>PASS</b> in {bisectRoot.flips} of {bisectRoot.tries} live{" "}
-                {bisectRoot.tries === 1 ? "try" : "tries"} ({bisectRoot.verdict}).
+                Found automatically by <b>atm bisect</b>: when only this step's data is{" "}
+                {bisect?.strategy === "remove" ? "taken away" : "re-fetched live"}, the run turns from <b>FAIL</b> into{" "}
+                <b>PASS</b> in {bisectRoot.flips} of {bisectRoot.tries} live {bisectRoot.tries === 1 ? "try" : "tries"} (
+                {bisectRoot.verdict}). The other steps' data was unchanged or made no difference.
               </>
             ) : (
               <>
@@ -96,6 +97,12 @@ export function RunPage({ runId }: { runId: string }) {
                 : those changes work around the bad data, but step {rootStep} is where it went wrong.
               </>
             )}
+          </Alert>
+        )}
+
+        {bisect?.inconclusive && !bisectRoot && (
+          <Alert type="warning" header="Root-cause search was inconclusive">
+            {bisect.inconclusive}
           </Alert>
         )}
 
@@ -178,7 +185,11 @@ export function RunPage({ runId }: { runId: string }) {
             header={
               <Header
                 variant="h2"
-                description="atm bisect removed one tool result at a time, re-ran the agent live and re-checked. The earliest step whose removal fixes the failure is the root cause."
+                description={
+                  bisect.strategy === "remove"
+                    ? "atm bisect removed one tool result at a time, re-ran the agent live and re-checked. A cause is only named if the effect is specific to one step."
+                    : "atm bisect re-fetched one tool result at a time with today's data, re-ran the agent live and re-checked. Steps whose data was identical are skipped. The earliest step whose fresh data fixes the failure is the root cause."
+                }
               >
                 Automatic root-cause search
               </Header>
@@ -187,7 +198,7 @@ export function RunPage({ runId }: { runId: string }) {
             trackBy="step"
             columnDefinitions={[
               { id: "step", header: "Step", cell: (c) => c.step, width: 70 },
-              { id: "tool", header: "Tool result removed", cell: (c) => c.tool },
+              { id: "tool", header: bisect.strategy === "remove" ? "Tool result removed" : "Tool re-fetched", cell: (c) => c.tool },
               {
                 id: "flips",
                 header: "FAIL turned to PASS",
@@ -214,6 +225,8 @@ export function RunPage({ runId }: { runId: string }) {
                     <StatusIndicator type="error" wrapText={false}>Root cause</StatusIndicator>
                   ) : c.verdict === "probable" ? (
                     <StatusIndicator type="warning" wrapText={false}>Probable cause</StatusIndicator>
+                  ) : c.verdict === "data unchanged" ? (
+                    <StatusIndicator type="stopped" wrapText={false}>Data unchanged</StatusIndicator>
                   ) : (
                     <StatusIndicator type="stopped" wrapText={false}>No effect</StatusIndicator>
                   ),

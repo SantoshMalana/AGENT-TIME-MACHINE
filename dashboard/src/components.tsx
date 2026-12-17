@@ -67,6 +67,7 @@ const ORIGIN: Record<Origin, { label: string; color: BadgeProps["color"] }> = {
   overridden: { label: "Changed by fork", color: "severity-medium" },
   simulated: { label: "Simulated", color: "severity-low" },
   "live-after-fork": { label: "Live after fork", color: "green" },
+  refreshed: { label: "Re-fetched live", color: "severity-medium" },
 };
 
 export function OriginBadge({ origin }: { origin: Origin }) {
