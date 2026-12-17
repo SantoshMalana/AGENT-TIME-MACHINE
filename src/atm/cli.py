@@ -58,7 +58,19 @@ def _store(args: argparse.Namespace) -> RunStore:
     return RunStore(args.dir)
 
 
+def _resolve_python(cmd: list[str]) -> list[str]:
+    """Run `python ...` on the same interpreter as atm itself.
+
+    On Windows, a bare `python` in a subprocess can resolve to the global interpreter instead of
+    the active virtualenv, which then cannot import strands.
+    """
+    if cmd and os.path.basename(cmd[0]).lower() in ("python", "python3", "python.exe", "python3.exe", "py"):
+        return [sys.executable, *cmd[1:]]
+    return cmd
+
+
 def _run_agent(cmd: list[str], env_extra: dict[str, str], atm_dir: str) -> int:
+    cmd = _resolve_python(cmd)
     env = {**os.environ, **env_extra, "ATM_DIR": os.path.abspath(atm_dir), "ATM_COMMAND": json.dumps(cmd)}
     return subprocess.run(cmd, env=env).returncode
 
