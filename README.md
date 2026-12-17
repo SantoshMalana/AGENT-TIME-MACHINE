@@ -97,6 +97,10 @@ Tools not listed as read-only are treated as **side effects**: never re-run duri
   result or a new system prompt), and the rest runs live against Bedrock.
 * **Diff by decision.** Steps are aligned like `git diff` (`difflib`) on what each model call *decided* (which tool,
   or answer), then compared by payload. The first divergence is highlighted.
+* **Automatic root cause (`atm bisect`).** For a failing run, take away one tool result at a time (replace it with
+  "data unavailable"), re-run the agent live and re-check. The earliest step whose removal turns FAIL into PASS is
+  the root cause, marked *confirmed* when every try flips (`--repeats 3`). For Fog Mode it finds step 2, the stale
+  train status, without being told where to look.
 * **Real checks, not AI judges.** `examples/fog_mode/checks.py` recomputes the facts from the recorded tool
   results: is the status fresh? Does arrival plus the platform walk beat the departure? Did every train number come
   from a tool?
@@ -115,7 +119,7 @@ fingerprint (code hash, lockfile hash, Python and Strands versions) for that rea
 
 ```bash
 pip install -e ".[dev]"
-pytest                                             # 22 tests, offline, no AWS needed
+pytest                                             # 44 tests, offline, no AWS needed
 
 atm record -- python examples/fog_mode/bot.py      # needs AWS credentials with Bedrock (Nova) access
 atm replay last --times 3                          # exact replay: 0 model calls
@@ -123,6 +127,7 @@ atm fork <run> --at 2 --tool-result examples/fog_mode/fixes/real_status_12056.js
 atm fork <run> --at 6 --system-prompt examples/fog_mode/fixes/stale_data_rule.txt
 atm diff <run-a> <run-b>
 atm check <run> [<run> ...] --checks examples/fog_mode/checks.py
+atm bisect <run> --checks examples/fog_mode/checks.py --repeats 3   # find the root cause automatically
 ```
 
 ### Cloud (optional)
@@ -160,15 +165,15 @@ src/atm/aws/        Lambda handlers: api.py, indexer.py
 infra/template.yaml SAM stack
 dashboard/          React + Vite + TypeScript dashboard
 examples/fog_mode/  the demo agent, its fixes and its checks
-tests/              22 tests: scripted offline model, plus mocked AWS (moto)
+tests/              44 tests: scripted offline model, real CLI subprocesses, mocked AWS (moto)
 ```
 
 ## Honest limits and what's next
 
 * Strands (Python) agents only for now. Next: an OpenAI/LangGraph adapter and an HTTP-level recorder.
 * Replay covers model and tool calls, not files or browser state. Next: link each step to a file snapshot.
-* **Automated bisect:** fork every suspect step and report the earliest one that flips FAIL to PASS. The dashboard
-  already shows this evidence when a passing fork exists.
+* Bisect currently removes tool results; next it will also try prompt and model changes per step, and run trials in
+  parallel.
 * Export a fixed fork as an offline pytest for CI.
 
 ## AI tools used
