@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 from rich.console import Console
@@ -146,24 +147,38 @@ def cmd_replay(args: argparse.Namespace, command: list[str]) -> int:
         console.print("[red]This run has no stored command; pass one after --[/]")
         return 2
 
-    table = Table(title=f"Replaying {source['runId']} × {args.times}", show_lines=False)
-    for col in ("Replay", "Steps", "Model calls to Bedrock", "Side effects re-run", "Result"):
-        table.add_column(col)
-
-    all_ok = True
-    for i in range(1, args.times + 1):
+    replays = []
+    for _ in range(args.times):
         run_id = new_run_id()
         _run_agent(command, {"ATM_MODE": "replay", "ATM_SOURCE_RUN": source["runId"], "ATM_RUN_ID": run_id}, args.dir)
         try:
-            replay = store.load_run(run_id)
+            replays.append(store.load_run(run_id))
         except RunNotFound:
-            table.add_row(f"#{i}", "-", "-", "-", "[red]no run written[/]")
+            replays.append(None)
+    return 0 if _print_replays(source, replays) else 1
+
+
+def _print_replays(source: dict[str, Any], replays: list[dict[str, Any] | None]) -> bool:
+    """Replay table with what each replay avoided. Returns True when every replay was identical."""
+    from .metrics import replay_savings
+
+    table = Table(title=f"Replaying {source['runId']} × {len(replays)}", show_lines=False)
+    for col in ("Replay", "Steps", "Model calls made", "Side effects re-run", "Tokens not spent", "Time", "Result"):
+        table.add_column(col)
+    all_ok = True
+    for i, replay in enumerate(replays, start=1):
+        if replay is None:
+            table.add_row(f"#{i}", "-", "-", "-", "-", "-", "[red]no run written[/]")
             all_ok = False
             continue
         live_models = sum(1 for s in replay["steps"] if s["type"] == "model" and s["origin"].startswith("live"))
         live_effects = sum(
             1 for s in replay["steps"] if s["type"] == "tool" and s["effectClass"] == "effect" and s["origin"].startswith("live")
         )
+        saved = replay_savings(source, replay)
+        timing = "-"
+        if saved["liveSeconds"] is not None and saved["replaySeconds"] is not None:
+            timing = f"{saved['liveSeconds']:.1f}s live → {saved['replaySeconds']:.2f}s"
         if replay["status"] == "diverged":
             d = replay.get("divergence") or {}
             verdict = f"[red]✗ diverged at step {d.get('step')}: {escape(str(d.get('reason')))}[/]"
@@ -173,12 +188,13 @@ def cmd_replay(args: argparse.Namespace, command: list[str]) -> int:
         else:
             verdict = "[red]✗ different[/]"
             all_ok = False
-        table.add_row(f"#{i}", str(len(replay["steps"])), str(live_models), str(live_effects), verdict)
-
+        table.add_row(
+            f"#{i}", str(len(replay["steps"])), str(live_models), str(live_effects), f"{saved['tokensAvoided']:,}", timing, verdict
+        )
     console.print(table)
     if all_ok:
         console.print("[green bold]Exact replay:[/] same steps, same answer, no model calls, no side effects.")
-    return 0 if all_ok else 1
+    return all_ok
 
 
 def cmd_fork(args: argparse.Namespace, command: list[str]) -> int:
@@ -248,10 +264,15 @@ def _short(run: dict[str, Any]) -> str:
 
 
 def _print_checks(store: RunStore, runs: list[dict[str, Any]], checks_path: str) -> bool:
-    from .checks import load_checks, run_checks, verdict
+    from .checks import load_checks
 
-    checks = load_checks(checks_path)
-    table = Table(title=f"Checks from {checks_path}")
+    return _render_checks(store, runs, load_checks(checks_path), f"Checks from {checks_path}")
+
+
+def _render_checks(store: RunStore, runs: list[dict[str, Any]], checks: list[Any], title: str) -> bool:
+    from .checks import run_checks, verdict
+
+    table = Table(title=title)
     table.add_column("Check")
     for run in runs:
         table.add_column(_short(run), overflow="fold")
@@ -354,7 +375,12 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
     except NothingToBisect as err:
         console.print(f"[green]{escape(str(err))}[/]")
         return 0
+    _print_bisect(report)
+    console.print("[dim]Run `atm push --all` to show this in the dashboard.[/]")
+    return 0
 
+
+def _print_bisect(report: dict[str, Any]) -> None:
     table = Table(title="Which step's data did the failure depend on?")
     for col in ("Step", "Tool", "Tries", "Flipped FAIL to PASS", "Verdict", "Fork runs"):
         table.add_column(col, overflow="fold")
@@ -382,7 +408,219 @@ def cmd_bisect(args: argparse.Namespace, command: list[str]) -> int:
         console.print("[yellow]No single tool result explains the failure; the cause is likely in the prompt or the model's reasoning.[/]")
     if report["untested"]:
         console.print(f"[dim]Not tested (stopped early): steps {', '.join(map(str, report['untested']))}. Use --all to test them.[/]")
-    console.print("[dim]Run `atm push --all` to show this in the dashboard.[/]")
+
+
+def _demo_story(name: str) -> dict[str, Any]:
+    from .demo import blanket, fog
+    from .demo.blanket_checks import CHECKS as BLANKET_CHECKS
+    from .demo.fog_checks import CHECKS as FOG_CHECKS
+    from .demo.policy_model import BlanketPolicyModel, FogPolicyModel
+
+    if name == "blanket":
+        return {
+            "module": blanket, "checks": BLANKET_CHECKS, "offline_model": BlanketPolicyModel, "agent_name": "blanket-run",
+            "title": "the Blanket Run story", "feed": "BLANKET_FEED",
+            "record": "Record: the coordinator starts the evening run while the dispatch log serves a stale cache",
+            "fork_tool": "get_dispatch_log", "fix": blanket.REAL_DISPATCH_LOG,
+            "fork": "Fork: rewind to the dispatch log, give it the real log, run on live (trucks are simulated)",
+            "bisect": "Bisect: find the root cause automatically (the log service is back)",
+        }
+    return {
+        "module": fog, "checks": FOG_CHECKS, "offline_model": FogPolicyModel, "agent_name": "fog-mode",
+        "title": "the Fog Mode story", "feed": "FOG_FEED",
+        "record": "Record: Rahul asks Fog Mode during the fog outage",
+        "fork_tool": "get_train_status", "fix": fog.REAL_STATUS_12056,
+        "fork": "Fork: rewind to the train status, give it the real data, run on live",
+        "bisect": "Bisect: find the root cause automatically (the feed has recovered)",
+    }
+
+
+def cmd_demo(args: argparse.Namespace, _: list[str]) -> int:
+    """The whole story in one command. Offline by default: no AWS account, no API key."""
+    from .bisect import bisect_run
+    from .session import run_agent
+    from .timemachine import ForkSpec
+
+    story = _demo_story(args.story)
+    agent_module = story["module"]
+    checks = story["checks"]
+    store = RunStore(args.store)
+
+    def factory() -> Any:
+        return agent_module.build_agent(model=None if args.live else story["offline_model"]())
+
+    def go(**kw: Any) -> dict[str, Any]:
+        return run_agent(store, factory, read_only=agent_module.READ_ONLY_TOOLS, agent_name=story["agent_name"], **kw)
+
+    feed = story["feed"]
+    previous_feed = os.environ.get(feed)
+    os.environ[feed] = "outage"
+    try:
+        console.rule(f"[bold]Agent Time Machine: {story['title']}[/]")
+        console.print(
+            f"Model: {'Amazon Bedrock (live)' if args.live else 'built-in offline model (no AWS needed)'}   "
+            f"Runs saved to: {os.path.abspath(args.store)}\n"
+        )
+
+        console.rule(f"1  {story['record']}")
+        source = go(question=agent_module.DEFAULT_QUESTION)
+        _print_summary(store, source)
+
+        console.rule("2  Check: plain Python rules, no AI judge")
+        _render_checks(store, [source], checks, "Checks on the original run")
+
+        console.rule("3  Replay the failure exactly, three times")
+        _print_replays(source, [go(mode="replay", source=source["runId"]) for _ in range(3)])
+
+        console.rule(f"4  {story['fork']}")
+        fix_step = next(s["n"] for s in source["steps"] if s["type"] == "tool" and s["name"] == story["fork_tool"])
+        fork = go(mode="fork", source=source["runId"], fork=ForkSpec(at=fix_step, tool_result=story["fix"]))
+        _print_diff(store, source, fork)
+        _render_checks(store, [source, fork], checks, "Original vs fork")
+
+        console.rule(f"5  {story['bisect']}")
+        os.environ[feed] = "recovered"
+
+        def runner(step: int, change: dict[str, Any]) -> dict[str, Any]:
+            spec = ForkSpec(at=step, refresh=bool(change.get("refresh")), tool_result=change.get("toolResult"))
+            return go(mode="fork", source=source["runId"], fork=spec)
+
+        report = bisect_run(
+            store, source, checks, runner, repeats=args.repeats, stop_at_first=False,
+            on_progress=lambda msg: console.print(f"[dim]  {escape(msg)}[/]"),
+        )
+        _print_bisect(report)
+
+        console.rule("Done")
+        short = source["runId"][-6:]
+        console.print(
+            "Explore what just happened:\n"
+            f"  atm --dir {args.store} list\n"
+            f"  atm --dir {args.store} show {short}\n"
+            f"  atm --dir {args.store} diff {short} {fork['runId'][-6:]}\n"
+            f"  atm --dir {args.store} stats\n"
+            + ("  atm demo --story blanket      (a second story: a side-effect bug)\n" if args.story == "fog" else "")
+            + "Live dashboard: https://main.d2oumwbp2wd58q.amplifyapp.com"
+        )
+        return 0
+    finally:
+        if previous_feed is None:
+            os.environ.pop(feed, None)
+        else:
+            os.environ[feed] = previous_feed
+
+
+TEST_TEMPLATE = '''"""Regression test exported by `atm export-test` from run {run_id}.
+
+{description}
+It replays the recording against today's agent code with no model calls and no credentials,
+then re-runs the checks. It fails if the agent's behaviour changes (the replay diverges at a
+named step) or if the checks stop giving the expected result ({expected}).
+"""
+
+from pathlib import Path
+
+from atm.testing import replay_and_check
+
+FIXTURE = Path(__file__).parent / "fixtures" / "{name}"
+
+
+def test_{name}():
+    replay_and_check(
+        FIXTURE,
+        "{run_id}",
+        agent="{agent}",
+        checks=FIXTURE / "checks.py",
+        expect_pass={expect},
+    )
+'''
+
+
+def cmd_export_test(args: argparse.Namespace, _: list[str]) -> int:
+    import shutil
+
+    from .checks import load_checks, run_checks
+    from .testing import export_fixture, load_factory
+
+    store = _store(args)
+    run = store.load_run(args.run)
+    if run.get("status") != "completed":
+        console.print(f"[red]Run {run['runId']} did not complete ({run.get('status')}); export a completed run.[/]")
+        return 2
+    if not os.path.isfile(args.checks):
+        console.print(f"[red]Checks file not found:[/] {escape(args.checks)}")
+        return 2
+    try:
+        load_factory(args.agent)
+    except (ImportError, AttributeError, ValueError, TypeError) as err:
+        console.print(f"[red]Cannot load the agent factory {escape(args.agent)}:[/] {escape(str(err))}")
+        console.print("[dim]Pass --agent package.module:function, a function that returns a fresh agent.[/]")
+        return 2
+    try:
+        results = run_checks(store, run, load_checks(args.checks))
+    except (ImportError, SyntaxError, ValueError) as err:
+        console.print(f"[red]Could not load checks from {escape(args.checks)}:[/] {escape(str(err))}")
+        return 2
+    passed = all(r.passed for r in results)
+    expect = passed if args.expect == "auto" else args.expect == "pass"
+
+    default_name = f"{run.get('agentName') or 'agent'}_{run['kind']}_{run['runId'][-6:]}"
+    name = re.sub(r"[^0-9a-zA-Z_]", "_", args.name or default_name).strip("_").lower() or "run"
+    if name[0].isdigit():
+        name = f"run_{name}"
+    out = Path(args.out)
+    fixture = out / "fixtures" / name
+    test_file = out / f"test_{name}.py"
+    if (fixture.exists() or test_file.exists()) and not args.force:
+        console.print(f"[red]{escape(str(test_file))} already exists; pass --force to overwrite.[/]")
+        return 2
+    payloads = export_fixture(store.root, run, fixture)
+    shutil.copyfile(args.checks, fixture / "checks.py")
+
+    if run["kind"] == "fork":
+        description = f"A fork at step {run.get('forkStep')} of {run.get('parentRunId')}: the fix this test keeps fixed."
+    elif run["kind"] == "replay":
+        description = f"A replay of {run.get('parentRunId')}."
+    else:
+        description = "An original recording."
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text(
+        TEST_TEMPLATE.format(
+            run_id=run["runId"],
+            name=name,
+            agent=args.agent,
+            expect=expect,
+            expected="checks PASS" if expect else "checks FAIL, the bug is reproduced",
+            description=description,
+        ),
+        encoding="utf-8",
+    )
+    console.print(f"[green]Exported[/] run {run['runId']} ({len(run['steps'])} steps, {payloads} payloads)")
+    console.print(f"  fixture: {escape(str(fixture))}")
+    console.print(f"  test:    {escape(str(test_file))}  (expects checks to {'PASS' if expect else 'FAIL'})")
+    console.print(f"[dim]Run it: python -m pytest {escape(str(test_file))}  (no model calls, no credentials)[/]")
+    return 0
+
+
+def cmd_stats(args: argparse.Namespace, _: list[str]) -> int:
+    from .metrics import store_stats
+
+    s = store_stats(_store(args))
+    if not s["runs"]:
+        console.print("No runs yet.")
+        return 0
+    table = Table(title=f"Run store: {os.path.abspath(args.dir)}", show_header=False)
+    table.add_column("What")
+    table.add_column("Value", justify="right")
+    kinds = ", ".join(f"{v} {k}" for k, v in sorted(s["byKind"].items()))
+    table.add_row("Runs", f"{s['runs']} ({kinds})")
+    table.add_row("Payload references", f"{s['payloadReferences']:,}")
+    table.add_row("Unique payloads stored", f"{s['uniquePayloads']:,}")
+    saved = 1 - (s["bytesOnDisk"] / s["bytesWithoutDedup"]) if s["bytesWithoutDedup"] else 0
+    table.add_row("Storage", f"{s['bytesOnDisk'] / 1024:,.0f} KB (vs {s['bytesWithoutDedup'] / 1024:,.0f} KB without de-duplication, {saved:.0%} saved)")
+    table.add_row("Tokens spent on live model calls", f"{s['tokensSpentLive']:,}")
+    table.add_row("Tokens served from recordings instead", f"{s['tokensServedFromRecordings']:,}")
+    console.print(table)
     return 0
 
 
@@ -600,6 +838,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("a")
     p.add_argument("b")
     p.set_defaults(func=cmd_diff)
+
+    p = sub.add_parser("demo", help="run the whole Fog Mode story in one command (offline, no AWS needed)")
+    p.add_argument("--live", action="store_true", help="use Amazon Bedrock instead of the built-in offline model")
+    p.add_argument("--store", default=".atm-demo", help="where the demo's runs go (default .atm-demo)")
+    p.add_argument("--repeats", type=int, default=3, help="bisect tries per step (default 3)")
+    p.add_argument("--story", choices=["fog", "blanket"], default="fog", help="fog (default): stale train data; blanket: a stale cache that sends a truck twice")
+    p.set_defaults(func=cmd_demo)
+
+    sub.add_parser("stats", help="storage and token numbers for this run store").set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("export-test", help="turn a run into a pytest regression test (replays offline in CI)")
+    p.add_argument("run", help="run id, prefix/suffix, or 'last' (usually the fork that fixed the bug)")
+    p.add_argument("--checks", required=True, help="checks file (copied next to the fixture)")
+    p.add_argument("--agent", required=True, help="package.module:function that returns a fresh agent")
+    p.add_argument("--out", default="tests/regression", help="folder for the test and its fixture")
+    p.add_argument("--name", help="test name (default: agent, kind and run id)")
+    p.add_argument("--expect", choices=["auto", "pass", "fail"], default="auto", help="expected verdict (default: as recorded)")
+    p.add_argument("--force", action="store_true", help="overwrite an existing export")
+    p.set_defaults(func=cmd_export_test)
 
     p = sub.add_parser("cloud", help="set up the AWS backend: keygen, login")
     p.add_argument("action", choices=["keygen", "login"])

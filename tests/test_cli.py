@@ -68,6 +68,25 @@ def test_full_story_through_the_cli(store):
     assert show.returncode == 0 and "overridden" in show.stdout and "simulated" in show.stdout
 
 
+def test_offline_demo_runs_the_whole_story(tmp_path):
+    demo_store = tmp_path / ".atm-demo"
+    r = atm(tmp_path / "unused", "demo", "--store", str(demo_store), "--repeats", "1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for expected in ("FAIL", "identical", "FIRST DIVERGENCE", "PASS", "Root cause: step 2 (get_train_status)"):
+        assert expected in r.stdout, expected
+    assert "Traceback" not in r.stdout + r.stderr and "event loop cycle failed" not in r.stdout + r.stderr
+    stats = atm(demo_store, "stats")
+    assert stats.returncode == 0 and "saved" in stats.stdout
+
+
+def test_offline_demo_second_story_blanket_run(tmp_path):
+    r = atm(tmp_path / "unused", "demo", "--story", "blanket", "--store", str(tmp_path / ".atm-b"), "--repeats", "1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for expected in ("stale", "identical", "simulated", "PASS", "Root cause: step 4 (get_dispatch_log)"):
+        assert expected in r.stdout, expected
+    assert "Traceback" not in r.stdout + r.stderr
+
+
 def test_bisect_through_the_cli(store):
     assert atm(store, "record", "--", "python", BOT).returncode == 0
     source = last_run_id(store)

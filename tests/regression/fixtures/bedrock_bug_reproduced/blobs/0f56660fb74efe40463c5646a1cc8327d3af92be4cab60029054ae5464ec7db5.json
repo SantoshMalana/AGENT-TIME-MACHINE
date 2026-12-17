@@ -1,0 +1,1 @@
+{"message":{"content":[{"toolUse":{"input":{"train_number":"12424"},"name":"get_train_status","toolUseId":"tooluse_opeG8ESIXqWJ9Yc3DokSZ5"}}],"role":"assistant"},"metrics":{"latencyMs":488,"timeToFirstByteMs":829},"stopReason":"tool_use","usage":{"inputTokens":1559,"outputTokens":27,"totalTokens":1586}}

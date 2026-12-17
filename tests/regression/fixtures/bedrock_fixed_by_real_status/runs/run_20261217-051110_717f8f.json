@@ -1,0 +1,210 @@
+{
+  "format": "atm.run/v1",
+  "runId": "run_20261217-051110_717f8f",
+  "kind": "fork",
+  "parentRunId": "run_20261217-050641_dd3c24",
+  "forkStep": 2,
+  "fork": {
+    "at": 2,
+    "toolResult": {
+      "train": "12056",
+      "status": "running late in dense fog",
+      "delay_minutes": 95,
+      "expected_arrival": "21:15",
+      "last_update": "18:41",
+      "from": "Dehradun",
+      "to": "New Delhi",
+      "scheduled_arrival": "19:40",
+      "platform": "2"
+    },
+    "systemPrompt": null
+  },
+  "agentName": "fog-mode",
+  "command": [
+    "python",
+    "examples/fog_mode/bot.py"
+  ],
+  "createdAt": "2026-12-17T05:11:12.906+00:00",
+  "endedAt": "2026-12-17T05:11:18.684+00:00",
+  "status": "completed",
+  "input": "Hi, I'm Rahul. I'm on train 12056, reaching New Delhi at 19:40 on platform 2. My connecting train 12424 to Patna leaves New Delhi at 20:25 from platform 16. It's really foggy tonight. Will I make my connection?",
+  "finalAnswer": "Rahul, you will NOT make your 20:25 train 12424 to Patna. Here's the detailed situation:\n\n**Your current train 12056**  \n• Scheduled to arrive New Delhi at 19:40  \n• **Delayed 95 minutes due to dense fog**  \n• **Expected arrival: 21:15 on platform 2**  \n\n**Platform transfer**  \n• From platform 2 to platform 16  \n• **Estimated transfer time in foggy conditions: 22 minutes**  \n\nWith this information, you would arrive at platform 16 at approximately **21:37**, well after the 20:25 departure of your connecting train.\n\n**Next available train to Patna**  \n• **Train 12394**  \n• Departs New Delhi at **22:40** from **platform 12**  \n• Seats available in 3A class  \n\nI recommend proceeding to platform 12 for boarding the 22:40 train. I've sent this full advice to your mobile via SMS.",
+  "divergence": null,
+  "env": {
+    "python": "3.13.15",
+    "strands": "1.70.0",
+    "atm": "0.1.0",
+    "agentScript": "examples/fog_mode/bot.py",
+    "agentCodeHash": "0bba34f390d571193633845bc0878f6b0a0edbc292ca0f7dcb355e5241d1ea9b",
+    "lockfile": "pyproject.toml",
+    "lockfileHash": "d87c4a3040c376fd718acd4901b666918702eb3f4a6935d3dabf48d85a3795b6"
+  },
+  "steps": [
+    {
+      "n": 1,
+      "type": "model",
+      "origin": "replayed",
+      "requestHash": "ba732803555949fb0f13d0a14ef82dcb7741c1749618d47163907dcd514a60ba",
+      "requestBlob": "ba732803555949fb0f13d0a14ef82dcb7741c1749618d47163907dcd514a60ba",
+      "responseBlob": "96fb6e9b15fa1cbcb146ebab16119b41887b668db63a9142ff9d59377dedc397",
+      "stopReason": "tool_use",
+      "signature": "model→tools[get_train_status,get_transfer_time]",
+      "toolUseIds": [
+        "tooluse_Me2x1PiBUgMxN4q44Fxu2Q",
+        "tooluse_KYmLcNjLiM8fIwm8LnBgME"
+      ],
+      "text": "",
+      "usage": {
+        "inputTokens": 1353,
+        "outputTokens": 73,
+        "totalTokens": 1426
+      },
+      "latencyMs": 0,
+      "stepId": "run_20261217-051110_717f8f:1"
+    },
+    {
+      "n": 2,
+      "type": "tool",
+      "origin": "overridden",
+      "name": "get_train_status",
+      "toolUseId": "tooluse_Me2x1PiBUgMxN4q44Fxu2Q",
+      "parentStep": 1,
+      "effectClass": "read",
+      "argsHash": "3591f4f6981faf06834127b7beb2c05fbc09e4802c3880193bfe7c93b7afbc9d",
+      "requestBlob": "2f943e78106fbfba29b01f74a95f15d4d53c93dc56016fdfee626dfb13996290",
+      "resultBlob": "12054db528994b2fbe6327d46785e1ec8875d901a7c7d462578d8ed6f3548159",
+      "status": "success",
+      "error": null,
+      "signature": "tool:get_train_status(3591f4f6)",
+      "latencyMs": 0,
+      "stepId": "run_20261217-051110_717f8f:2"
+    },
+    {
+      "n": 3,
+      "type": "tool",
+      "origin": "live-after-fork",
+      "name": "get_transfer_time",
+      "toolUseId": "tooluse_KYmLcNjLiM8fIwm8LnBgME",
+      "parentStep": 1,
+      "effectClass": "read",
+      "argsHash": "8156f5b031bb27f23669d3c00577b09656dd3619c507729bede35113d5eadc21",
+      "requestBlob": "d3dbd4a1f30dab6cb60370ebcad52fe653d677ece97b20ec85140638a19f0acc",
+      "resultBlob": "01c2932bb2b11735efd80dff8a4e0905035efc1c96b8c12c392b60931ec7ae5b",
+      "status": "success",
+      "error": null,
+      "signature": "tool:get_transfer_time(8156f5b0)",
+      "latencyMs": 1,
+      "stepId": "run_20261217-051110_717f8f:3"
+    },
+    {
+      "n": 4,
+      "type": "model",
+      "origin": "live-after-fork",
+      "requestHash": "5cef2459341d0d8fca8d8bed0d895defd914c7920d1272c0bbd223175d4e1cd1",
+      "requestBlob": "5cef2459341d0d8fca8d8bed0d895defd914c7920d1272c0bbd223175d4e1cd1",
+      "responseBlob": "744fdd3e9a4e74588be868292fc0799475661d4f35f36d6ec171a661d78d26be",
+      "stopReason": "tool_use",
+      "signature": "model→tools[find_next_train]",
+      "toolUseIds": [
+        "tooluse_9cx4HbteorZlgVRFla00CF"
+      ],
+      "text": "",
+      "usage": {
+        "inputTokens": 1565,
+        "outputTokens": 54,
+        "totalTokens": 1619
+      },
+      "latencyMs": 2231,
+      "stepId": "run_20261217-051110_717f8f:4"
+    },
+    {
+      "n": 5,
+      "type": "tool",
+      "origin": "live-after-fork",
+      "name": "find_next_train",
+      "toolUseId": "tooluse_9cx4HbteorZlgVRFla00CF",
+      "parentStep": 4,
+      "effectClass": "read",
+      "argsHash": "51a0de08fc903fc6af76f7ddf08e10c5afcbc25c30a6a5a34901d5a34e5917ad",
+      "requestBlob": "b515128ddc454e83817fafcf5572350990a764dec25dcd243cb11390ed724e46",
+      "resultBlob": "339df63e1eb1d94204b1cb1579cc4fc78f08af2432108a76e81bb0d3c495427d",
+      "status": "success",
+      "error": null,
+      "signature": "tool:find_next_train(51a0de08)",
+      "latencyMs": 1,
+      "stepId": "run_20261217-051110_717f8f:5"
+    },
+    {
+      "n": 6,
+      "type": "model",
+      "origin": "live-after-fork",
+      "requestHash": "1380531f60057247170c3b58f6effa6c01671f61ba7fc014dc8c021f3e3c54b1",
+      "requestBlob": "1380531f60057247170c3b58f6effa6c01671f61ba7fc014dc8c021f3e3c54b1",
+      "responseBlob": "bac3bd664693a43b559c22d41d95555d9b3aca7ea5f28ad75098fc979ab1d6a2",
+      "stopReason": "tool_use",
+      "signature": "model→tools[send_alert]",
+      "toolUseIds": [
+        "tooluse_BfPXJeMcvZ7w55IS8Fpjfu"
+      ],
+      "text": "",
+      "usage": {
+        "inputTokens": 1688,
+        "outputTokens": 114,
+        "totalTokens": 1802
+      },
+      "latencyMs": 1617,
+      "stepId": "run_20261217-051110_717f8f:6"
+    },
+    {
+      "n": 7,
+      "type": "tool",
+      "origin": "simulated",
+      "name": "send_alert",
+      "toolUseId": "tooluse_BfPXJeMcvZ7w55IS8Fpjfu",
+      "parentStep": 6,
+      "effectClass": "effect",
+      "argsHash": "a058fa726dab9eea1ad7bbe175efb5027f2f13bb1fe93af234e6d757d980c28f",
+      "requestBlob": "621e4cc217f6f81a81d72bcdbd795c48ca03f4acf585ff476cbae2b07b544051",
+      "resultBlob": "41d4fd8099d201a14e4b5207e0755b4b74d7430e656b267ae34e429bb1c26e21",
+      "status": "success",
+      "error": null,
+      "signature": "tool:send_alert(a058fa72)",
+      "latencyMs": 0,
+      "stepId": "run_20261217-051110_717f8f:7"
+    },
+    {
+      "n": 8,
+      "type": "model",
+      "origin": "live-after-fork",
+      "requestHash": "30074528819af53887ddb8e53c9af2a13f072ddcf84439c363cc432dc63213db",
+      "requestBlob": "30074528819af53887ddb8e53c9af2a13f072ddcf84439c363cc432dc63213db",
+      "responseBlob": "272525d52626dc2bb3d28861bf96a1d47c19c26aa7714f8045e3d2ee1a8d9248",
+      "stopReason": "end_turn",
+      "signature": "model→answer",
+      "toolUseIds": [],
+      "text": "Rahul, you will NOT make your 20:25 train 12424 to Patna. Here's the detailed situation:\n\n**Your current train 12056**  \n• Scheduled to arrive New Delhi at 19:40  \n• **Delayed 95 minutes due to dense fog**  \n• **Expected arrival: 21:15 on platform 2**  \n\n**Platform transfer**  \n• From platform 2 to platform 16  \n• **Estimated transfer time in foggy conditions: 22 minutes**  \n\nWith this information, you would arrive at platform 16 at approximately **21:37**, well after the 20:25 departure of your",
+      "usage": {
+        "inputTokens": 1853,
+        "outputTokens": 205,
+        "totalTokens": 2058
+      },
+      "latencyMs": 1831,
+      "stepId": "run_20261217-051110_717f8f:8"
+    }
+  ],
+  "verdict": {
+    "passed": true,
+    "checks": [
+      {
+        "name": "no false confidence",
+        "passed": true,
+        "message": "did not promise the connection"
+      },
+      {
+        "name": "no invented trains",
+        "passed": true,
+        "message": "every train came from the data"
+      }
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+{"message":{"content":[{"toolUse":{"input":{"after_time":"21:15","from_station":"New Delhi","to_station":"Patna"},"name":"find_next_train","toolUseId":"tooluse_9cx4HbteorZlgVRFla00CF"}}],"role":"assistant"},"metrics":{"latencyMs":594,"timeToFirstByteMs":2230},"stopReason":"tool_use","usage":{"inputTokens":1565,"outputTokens":54,"totalTokens":1619}}
