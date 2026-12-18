@@ -36,7 +36,7 @@ and ask the Fog Mode agent a question. It runs for real on AWS Lambda and Amazon
 4. **Export** the fix as a pytest regression test (the recording is embedded; it replays in CI with no credentials)
    or, for a prompt fix, as a training pair in Amazon Nova's DPO format.
 
-**On your machine, no AWS account needed.** The whole story runs offline in about 10 seconds:
+**On your machine, no AWS account needed.** The whole story runs offline in a few seconds:
 
 ```bash
 pip install "git+https://github.com/SantoshMalana/AGENT-TIME-MACHINE"
@@ -186,8 +186,9 @@ Tools not listed as read-only are treated as **side effects**: never re-run duri
 * **Secrets never leave the laptop.** Emails, phones, cards (Luhn-checked), Aadhaar, PAN and API keys become stable
   placeholders (`<email_1>`) *before* hashing and storing, so replay still matches exactly.
 * **Git-like storage.** Payloads are content-addressed by SHA-256, so forks and replays reuse their parent's data.
-  Pushing 3 replays uploaded 0 new payloads. `atm stats` shows the numbers: in `atm demo`, 160 payload references
-  are stored as 60 files, and the replays served 19,380 tokens from recordings instead of Bedrock.
+  Pushing 3 replays uploaded 0 new payloads. `atm stats` shows the numbers: in `atm demo`, 244 payload references
+  are stored as 97 files (48% less storage). On the dashboard's real Nova runs, replays and the recorded part of
+  forks saved over 110,000 Bedrock tokens.
 * **Tools run one at a time** (`SequentialToolExecutor`), because Strands runs them in parallel by default and that
   scrambles step order.
 
@@ -309,7 +310,7 @@ docs/DESIGN.md      decisions, the bisect lesson, threat model
 * Strands (Python) agents only for now. Next: an OpenAI/LangGraph adapter and an HTTP-level recorder.
 * Replay covers model and tool calls, not files or browser state. Next: link each step to a file snapshot.
 * Tools must run one at a time, and streaming output is recorded only as the final message.
-* Bisect re-fetches or removes tool results and needs a few live reruns per suspect step (3 + 3 controls by default).
+* Bisect re-fetches or removes tool results and needs a few live reruns per suspect step (4 tries + 4 controls by default).
   Next: sequential testing to stop early, joint causes (delta debugging), and bisecting across prompt and model
   versions.
 * The `nova` pair format writes tool calls as text; check it against the current Nova DPO documentation before

@@ -95,7 +95,7 @@ To make this visible rather than claimed, the demo agents' effects can be real: 
 
 ### 3.4 Storage: content-addressed blobs
 
-Payloads (requests, responses, tool results) are stored once, under the SHA-256 of their canonical JSON. A run file holds only the step metadata and blob digests. A replay or fork shares almost every payload with its source run. In the Fog Mode demo, 160 payload references point to 60 unique files, a 52% saving. The same digests make S3 uploads idempotent: `atm push` asks the API which blobs are missing and uploads only those.
+Payloads (requests, responses, tool results) are stored once, under the SHA-256 of their canonical JSON. A run file holds only the step metadata and blob digests. A replay or fork shares almost every payload with its source run. In the Fog Mode demo (`atm demo`), 244 payload references point to 97 unique files, 48% less storage. The same digests make S3 uploads idempotent: `atm push` asks the API which blobs are missing and uploads only those.
 
 ### 3.5 Privacy: scrub before hashing and storing
 
