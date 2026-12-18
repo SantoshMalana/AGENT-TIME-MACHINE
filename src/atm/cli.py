@@ -5,7 +5,7 @@
     atm fork RUN --at N (--tool-result FILE | --system-prompt FILE) [--allow-effects]
     atm diff RUN_A RUN_B
     atm check RUN [RUN ...] --checks checks.py
-    atm bisect RUN --checks checks.py [--repeats 3] [--all]
+    atm bisect RUN --checks checks.py [--repeats 4] [--all]
     atm cloud keygen | atm cloud login --api URL --key KEY
     atm push RUN [RUN ...] | --all
     atm list
@@ -718,6 +718,11 @@ def cmd_stats(args: argparse.Namespace, _: list[str]) -> int:
     table.add_row("Tokens spent on live model calls", f"{s['tokensSpentLive']:,}")
     table.add_row("Tokens served from recordings instead", f"{s['tokensServedFromRecordings']:,}")
     console.print(table)
+    if s.get("offlineModelRuns"):
+        console.print(
+            f"[dim]{s['offlineModelRuns']} run(s) used the offline stand-in model from atm demo, not Bedrock: "
+            "their token counts are fixed placeholders, and no tokens were billed.[/]"
+        )
     return 0
 
 

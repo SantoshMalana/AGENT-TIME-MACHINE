@@ -45,6 +45,18 @@ def replay_savings(source: dict[str, Any], replay: dict[str, Any]) -> dict[str, 
     }
 
 
+def _uses_offline_model(store: RunStore, run: dict[str, Any]) -> bool:
+    """True when the run's live model calls came from the offline stand-in model (atm demo), not Bedrock."""
+    for s in run.get("steps", []):
+        if s["type"] == "model" and s.get("origin", "").startswith("live") and s.get("requestBlob"):
+            try:
+                model = (store.get_blob(s["requestBlob"]) or {}).get("model") or {}
+            except (OSError, ValueError, AttributeError):
+                return False
+            return str(model.get("model_id", "")).endswith("-offline")
+    return False
+
+
 def store_stats(store: RunStore) -> dict[str, Any]:
     """How much content-addressed storage saves: payload references vs unique payloads on disk."""
     runs = store.list_runs()
@@ -75,6 +87,7 @@ def store_stats(store: RunStore) -> dict[str, Any]:
         "bytesOnDisk": on_disk,
         "bytesWithoutDedup": naive,
         "tokensSpentLive": sum(run_tokens(r, live_only=True) for r in runs),
+        "offlineModelRuns": sum(1 for r in runs if _uses_offline_model(store, r)),
         "tokensServedFromRecordings": sum(
             step_tokens(s) for r in runs for s in r.get("steps", []) if s["type"] == "model" and s.get("origin") == "replayed"
         ),

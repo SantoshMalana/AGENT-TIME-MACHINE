@@ -78,6 +78,7 @@ def test_offline_demo_runs_the_whole_story(tmp_path):
     assert "Traceback" not in r.stdout + r.stderr and "event loop cycle failed" not in r.stdout + r.stderr
     stats = atm(demo_store, "stats")
     assert stats.returncode == 0 and "saved" in stats.stdout
+    assert "offline stand-in model" in " ".join(stats.stdout.split())  # its tokens are not billed Bedrock tokens
 
 
 def test_offline_demo_second_story_blanket_run(tmp_path):
