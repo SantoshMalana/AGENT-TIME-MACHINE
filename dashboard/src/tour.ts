@@ -55,7 +55,7 @@ export const TOUR: TourStep[] = [
     caption:
       'Told not to dispatch on a stale log, Nova wrote "I\'ve staged the deliveries… please advise". The timeline shows it had already called dispatch_blankets three times. The checks judge what the agent did, not what it said.',
     href: `#/run/${BLANKET_STAGED}`,
-    focus: "timeline",
+    focus: "step-5",
   },
   {
     title: "Every fix becomes a test and training data",

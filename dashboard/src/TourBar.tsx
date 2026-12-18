@@ -19,7 +19,11 @@ export function TourBar({ step }: { step: number }) {
       const el = document.getElementById(current.focus!);
       tries++;
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        // The tour bar is sticky on wide screens, so land the section below it, not under it.
+        const bar = document.querySelector(".tour-bar");
+        const barHeight = bar && getComputedStyle(bar).position === "sticky" ? bar.getBoundingClientRect().height : 0;
+        const offset = barHeight + 72;
+        window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - offset, behavior: "smooth" });
         window.clearInterval(timer);
       } else if (tries > 40) {
         window.clearInterval(timer);
