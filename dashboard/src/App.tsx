@@ -4,9 +4,10 @@ import AppLayout from "@cloudscape-design/components/app-layout";
 import Button from "@cloudscape-design/components/button";
 import BreadcrumbGroup from "@cloudscape-design/components/breadcrumb-group";
 import SideNavigation from "@cloudscape-design/components/side-navigation";
+import StatusIndicator from "@cloudscape-design/components/status-indicator";
 import TopNavigation from "@cloudscape-design/components/top-navigation";
 import { Mode, applyMode } from "@cloudscape-design/global-styles";
-import { PLAY_ENABLED } from "./api";
+import { PLAY_ENABLED, listAllRuns } from "./api";
 import { DiffPage } from "./pages/DiffPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { RunPage } from "./pages/RunPage";
@@ -70,9 +71,45 @@ function titleFor(route: { page: Page; a?: string; b?: string }): string {
   return name;
 }
 
+const isShort = (id?: string) => !!id && !id.startsWith("run_");
+
+/** Links like #/run/167e78 use the short id shown in the UI: swap in the full run id. */
+function useShortIds(hash: string, route: { page: Page; a?: string; b?: string }): boolean {
+  const pending = (route.page === "run" || route.page === "diff") && (isShort(route.a) || isShort(route.b));
+  const [doneFor, setDoneFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pending) return;
+    let alive = true;
+    listAllRuns()
+      .then((runs) => {
+        if (!alive) return;
+        const full = (id?: string) => {
+          if (!id || !isShort(id)) return id;
+          const hits = runs.filter((r) => r.runId.endsWith(`_${id}`));
+          return hits.length === 1 ? hits[0].runId : id;
+        };
+        const a = full(route.a);
+        const b = full(route.b);
+        if (a !== route.a || b !== route.b) {
+          const query = hash.split("?")[1];
+          const path = route.page === "run" ? `#/run/${a}` : `#/diff/${a}/${b}`;
+          window.location.replace(path + (query ? `?${query}` : ""));
+        } else {
+          setDoneFor(hash);
+        }
+      })
+      .catch(() => alive && setDoneFor(hash));
+    return () => {
+      alive = false;
+    };
+  }, [hash]); // eslint-disable-line react-hooks/exhaustive-deps
+  return pending && doneFor !== hash;
+}
+
 export function App() {
   const hash = useHash();
   const route = parse(hash);
+  const resolving = useShortIds(hash, route);
   const [mode, setMode] = useState<Mode>(loadMode);
   const tour = tourStep(hash);
   // A run page tells us when the run belongs to the playground, for the breadcrumb.
@@ -162,7 +199,9 @@ export function App() {
         content={
           <>
             {tour && route.page !== "missing" && <TourBar step={tour} />}
-            {route.page === "run" && route.a ? (
+            {resolving ? (
+              <StatusIndicator type="loading">Finding the run</StatusIndicator>
+            ) : route.page === "run" && route.a ? (
             <RunPage runId={route.a} />
           ) : route.page === "playground" ? (
             <PlaygroundPage />

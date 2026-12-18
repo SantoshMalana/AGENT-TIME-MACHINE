@@ -41,3 +41,14 @@ export function wordDiff(a: string, b: string): Part[] {
   while (j < y.length) push(y[j++], "added");
   return out;
 }
+
+const words = (s: string) => s.split(/\s+/).filter((t) => t !== "").length;
+
+/** Share of the shorter answer's words that both answers keep in order (0..1). */
+export function sharedShare(parts: Part[]): number {
+  const same = parts.filter((p) => p.kind === "same").reduce((n, p) => n + words(p.text), 0);
+  const a = same + parts.filter((p) => p.kind === "removed").reduce((n, p) => n + words(p.text), 0);
+  const b = same + parts.filter((p) => p.kind === "added").reduce((n, p) => n + words(p.text), 0);
+  const shorter = Math.min(a, b);
+  return shorter === 0 ? 0 : same / shorter;
+}

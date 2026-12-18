@@ -107,11 +107,16 @@
   font-size: 13px;
   margin-top: 2px;
 }
+.mini-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
 .mini-table th,
 .mini-table td {
   border: 1px solid rgba(127, 137, 160, 0.35);
   padding: 3px 8px;
   text-align: left;
+  white-space: nowrap;
 }
 .mini-table th {
   font-weight: 700;

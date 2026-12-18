@@ -11,7 +11,7 @@ import { useEffect, useState } from "react";
 import CopyToClipboard from "@cloudscape-design/components/copy-to-clipboard";
 import { ErrorBox, KindBadge, Loading, RunLink, StepKind, Verdict, runVerdict, stepLine, useAsync } from "../components";
 import { shortId } from "../format";
-import { wordDiff } from "../wordDiff";
+import { sharedShare, wordDiff, type Part } from "../wordDiff";
 
 const KIND_WORD = { record: "original", replay: "replay", fork: "fork" } as const;
 
@@ -89,12 +89,24 @@ function strip(text: string | null | undefined): string {
 
 /** Both answers with the words that changed highlighted: struck out in A, marked in B. */
 function AnswerDiff({ a, b }: { a: RunDetail; b: RunDetail }) {
-  const parts = wordDiff(strip(a.run.finalAnswer), strip(b.run.finalAnswer));
+  const textA = strip(a.run.finalAnswer);
+  const textB = strip(b.run.finalAnswer);
+  const parts = wordDiff(textA, textB);
+  // When the two answers share little, word highlighting is just noise: show them plainly.
+  const rewritten = textA !== textB && sharedShare(parts) < 0.5;
+  const sideA: Part[] = rewritten ? [{ text: textA, kind: "same" }] : parts;
+  const sideB: Part[] = rewritten ? [{ text: textB, kind: "same" }] : parts;
   return (
+    <SpaceBetween size="xs">
+    {rewritten && (
+      <Box variant="small" color="text-body-secondary">
+        The answers were rewritten, not edited, so word highlighting is off.
+      </Box>
+    )}
     <ColumnLayout columns={2}>
       <Container header={<Header variant="h2" description={<><Verdict verdict={runVerdict(a.run)} /> <FailingRules detail={a} /></>}>A · final answer</Header>}>
         <p className="answer-diff">
-          {parts.filter((p) => p.kind !== "added").map((p, i) => (
+          {sideA.filter((p) => p.kind !== "added").map((p, i) => (
             <span key={i} className={p.kind === "removed" ? "word-removed" : undefined}>
               {p.text}
             </span>
@@ -103,7 +115,7 @@ function AnswerDiff({ a, b }: { a: RunDetail; b: RunDetail }) {
       </Container>
       <Container header={<Header variant="h2" description={<><Verdict verdict={runVerdict(b.run)} /> <FailingRules detail={b} /></>}>B · final answer</Header>}>
         <p className="answer-diff">
-          {parts.filter((p) => p.kind !== "removed").map((p, i) => (
+          {sideB.filter((p) => p.kind !== "removed").map((p, i) => (
             <span key={i} className={p.kind === "added" ? "word-added" : undefined}>
               {p.text}
             </span>
@@ -111,6 +123,7 @@ function AnswerDiff({ a, b }: { a: RunDetail; b: RunDetail }) {
         </p>
       </Container>
     </ColumnLayout>
+    </SpaceBetween>
   );
 }
 

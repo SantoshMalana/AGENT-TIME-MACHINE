@@ -137,6 +137,7 @@ export function stepLine(detail: RunDetail, step: Step): { title: string; previe
 function MiniTable({ rows }: { rows: Record<string, unknown>[] }) {
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   return (
+    <div className="mini-table-wrap">
     <table className="mini-table">
       <thead>
         <tr>
@@ -155,6 +156,7 @@ function MiniTable({ rows }: { rows: Record<string, unknown>[] }) {
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 
@@ -166,14 +168,18 @@ function Fields({ value }: { value: unknown }) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return <Box>{readable(value)}</Box>;
   }
+  // Lists of records get the full width below the grid; squeezed into a grid column they wrap mid-word.
+  const entries = Object.entries(value as Record<string, unknown>);
+  const tables = entries.filter(([, v]) => isRowList(v)) as [string, Record<string, unknown>[]][];
+  const plain = entries.filter(([, v]) => !isRowList(v));
   return (
+    <SpaceBetween size="s">
+      {plain.length > 0 && (
     <KeyValuePairs
       columns={3}
-      items={Object.entries(value as Record<string, unknown>).map(([k, v]) => ({
+      items={plain.map(([k, v]) => ({
         label: k,
-        value: isRowList(v) ? (
-          <MiniTable rows={v} />
-        ) : Array.isArray(v) && v.length === 0 ? (
+        value: Array.isArray(v) && v.length === 0 ? (
           <span className="empty-value">(none)</span>
         ) : v === "" || v === null ? (
           <span className="empty-value">{readable(v)}</span>
@@ -182,6 +188,14 @@ function Fields({ value }: { value: unknown }) {
         ),
       }))}
     />
+      )}
+      {tables.map(([k, rows]) => (
+        <div key={k}>
+          <Box variant="awsui-key-label">{k}</Box>
+          <MiniTable rows={rows} />
+        </div>
+      ))}
+    </SpaceBetween>
   );
 }
 
